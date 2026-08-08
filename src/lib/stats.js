@@ -7,6 +7,13 @@ export function dateKey(value) {
   ).padStart(2, '0')}`;
 }
 
+export function getWeekKey(date = new Date()) {
+  const d = new Date(date);
+  const startOfWeek = new Date(d);
+  startOfWeek.setDate(d.getDate() - d.getDay());
+  return dateKey(startOfWeek);
+}
+
 export function formatDuration(seconds) {
   const hrs = Math.floor(seconds / 3600);
   const mins = Math.floor((seconds % 3600) / 60);

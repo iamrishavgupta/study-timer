@@ -7,7 +7,6 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader } from "@/components/ui/card";
-import { ModeToggle } from "@/components/mode-toggle";
 
 function friendlyError(code) {
   switch (code) {
@@ -81,14 +80,10 @@ export default function Login() {
 
   return (
     <div className="relative min-h-screen w-full overflow-hidden bg-background">
-      {/* Ambient gradient backdrop */}
+      {/* Ambient warm cream gradient backdrop */}
       <div className="pointer-events-none absolute inset-0 -z-10">
-        <div className="absolute -top-40 left-1/2 size-[36rem] -translate-x-1/2 rounded-full bg-primary/20 blur-[120px]" />
-        <div className="absolute bottom-0 right-0 size-[28rem] rounded-full bg-chart-5/10 blur-[120px]" />
-      </div>
-
-      <div className="absolute right-4 top-4">
-        <ModeToggle />
+        <div className="absolute -top-40 left-1/2 size-[38rem] -translate-x-1/2 rounded-full bg-amber-200/35 blur-[130px]" />
+        <div className="absolute bottom-0 right-0 size-[28rem] rounded-full bg-rose-200/25 blur-[120px]" />
       </div>
 
       <div className="flex min-h-screen items-center justify-center p-4">

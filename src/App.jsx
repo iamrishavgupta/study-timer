@@ -27,7 +27,6 @@ import Login from './Login';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
-import { ModeToggle } from '@/components/mode-toggle';
 import { StopwatchDevice, formatDeviceTime, STOPWATCH_CYAN } from '@/components/StopwatchDevice';
 import { SevenSegmentDisplay } from '@/components/SevenSegmentDisplay';
 import { WeeklyChart } from '@/components/WeeklyChart';
@@ -46,6 +45,8 @@ import {
   getStreak,
   getSubjectBreakdown,
   getUniqueSubjects,
+  dateKey,
+  getWeekKey,
 } from '@/lib/stats';
 
 const GOAL_PRESETS = [1, 2, 4, 6, 8, 12];
@@ -62,7 +63,7 @@ function App() {
   const [todayTime, setTodayTime] = useState(0);
   const [weekTime, setWeekTime] = useState(0);
   const [monthTime, setMonthTime] = useState(0);
-  const [yearTime, setYearTime] = useState(0);
+  const [totalTime, setTotalTime] = useState(0);
   const [sessionName, setSessionName] = useState('');
   const [sessionSubject, setSessionSubject] = useState('');
   const [showNameInput, setShowNameInput] = useState(false);
@@ -74,6 +75,7 @@ function App() {
   const [pomodoroLoop, setPomodoroLoop] = useState(true);
   const [showPomodoroSettings, setShowPomodoroSettings] = useState(false);
 
+  const lastTickRef = useRef(null);
   const intervalRef = useRef(null);
   const audioRef = useRef(new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSwFJHfH8N2QQAoUXrTp66hVFApGn+DyvmwhBSyBzvLYiTcIGWi77eefTRAMUKfj8LZjHAY4ktfyzHksBSR3x/DdkEAKFF606+uoVRQKRp/g8r5sIQUsgc7y2Ik3CBlou+3nn00QDFA='));
 
@@ -89,36 +91,31 @@ function App() {
 
     (async () => {
       const now = new Date();
-      const today = now.toDateString();
-      const monthKey = `${now.getFullYear()}-${now.getMonth()}`;
-      const yearKey = `${now.getFullYear()}`;
+      const todayKey = dateKey(now);
+      const weekKey = getWeekKey(now);
+      const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
       try {
         const snap = await getDoc(doc(db, 'users', user.uid));
         if (cancelled) return;
 
         if (snap.exists()) {
           const d = snap.data();
-          setTime(d.totalTime || 0);
+          setTotalTime(d.totalTime || 0);
+          setTime(0);
           setSessions(Array.isArray(d.sessions) ? d.sessions : []);
-          setWeekTime(d.weekTime || 0);
           setPomodoroLoop(d.pomodoroLoop ?? true);
           setDailyGoal(d.dailyGoal || 4 * 3600);
 
-          if (d.lastDate !== today) {
-            setTodayTime(0);
-          } else {
-            setTodayTime(d.todayTime || 0);
-          }
-
+          setTodayTime(d.lastDate === todayKey ? d.todayTime || 0 : 0);
+          setWeekTime(d.lastWeek === weekKey ? d.weekTime || 0 : 0);
           setMonthTime(d.lastMonth === monthKey ? d.monthTime || 0 : 0);
-          setYearTime(d.lastYear === yearKey ? d.yearTime || 0 : 0);
         } else {
           setTime(0);
           setSessions([]);
+          setTotalTime(0);
           setWeekTime(0);
           setTodayTime(0);
           setMonthTime(0);
-          setYearTime(0);
           setPomodoroLoop(true);
           setDailyGoal(4 * 3600);
         }
@@ -136,27 +133,29 @@ function App() {
 
   // Always-current snapshot of state so saveData never reads stale values
   const stateRef = useRef({});
-  stateRef.current = { time, todayTime, weekTime, monthTime, yearTime, sessions, pomodoroLoop, dailyGoal };
+  stateRef.current = { time, todayTime, weekTime, monthTime, totalTime, sessions, pomodoroLoop, dailyGoal };
 
   const saveData = useCallback(async () => {
     if (!user || !dataLoaded) return;
     const s = stateRef.current;
     const now = new Date();
+    const todayKey = dateKey(now);
+    const weekKey = getWeekKey(now);
+    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
     try {
       await setDoc(
         doc(db, 'users', user.uid),
         {
-          totalTime: s.time,
+          totalTime: s.totalTime,
           todayTime: s.todayTime,
           weekTime: s.weekTime,
           monthTime: s.monthTime,
-          yearTime: s.yearTime,
           sessions: s.sessions,
           pomodoroLoop: s.pomodoroLoop,
           dailyGoal: s.dailyGoal,
-          lastDate: now.toDateString(),
-          lastMonth: `${now.getFullYear()}-${now.getMonth()}`,
-          lastYear: `${now.getFullYear()}`,
+          lastDate: todayKey,
+          lastWeek: weekKey,
+          lastMonth: monthKey,
         },
         { merge: true }
       );
@@ -192,35 +191,89 @@ function App() {
     return () => window.removeEventListener('beforeunload', handler);
   }, [saveData]);
 
-  useEffect(() => {
-    if (isRunning) {
-      intervalRef.current = setInterval(() => {
-        setTime((prev) => prev + 1);
-        setTodayTime((prev) => prev + 1);
-        setWeekTime((prev) => prev + 1);
-        setMonthTime((prev) => prev + 1);
-        setYearTime((prev) => prev + 1);
+  const processDelta = useCallback(
+    (deltaSecs) => {
+      if (deltaSecs <= 0) return;
 
-        if (isPomodoroMode) {
-          setPomodoroTime((prev) => {
-            if (prev <= 1) {
-              audioRef.current.play();
-              if (pomodoroLoop) {
-                setIsBreak((current) => !current);
-                return isBreak ? 25 * 60 : 5 * 60;
+      setTime((prev) => prev + deltaSecs);
+      setTodayTime((prev) => prev + deltaSecs);
+      setWeekTime((prev) => prev + deltaSecs);
+      setMonthTime((prev) => prev + deltaSecs);
+      setTotalTime((prev) => prev + deltaSecs);
+
+      if (isPomodoroMode) {
+        setPomodoroTime((currentPomoTime) => {
+          let remainingDelta = deltaSecs;
+          let pTime = currentPomoTime;
+          let breakState = isBreak;
+          let loopState = pomodoroLoop;
+          let timerShouldStop = false;
+
+          while (remainingDelta > 0 && !timerShouldStop) {
+            if (remainingDelta < pTime) {
+              pTime -= remainingDelta;
+              remainingDelta = 0;
+            } else {
+              remainingDelta -= pTime;
+              try {
+                audioRef.current.play().catch(() => {});
+              } catch (e) {}
+
+              if (loopState) {
+                breakState = !breakState;
+                setIsBreak(breakState);
+                pTime = breakState ? 5 * 60 : 25 * 60;
               } else {
+                pTime = 0;
+                timerShouldStop = true;
                 setIsRunning(false);
-                return 0;
               }
             }
-            return prev - 1;
-          });
-        }
-      }, 1000);
+          }
+          return pTime;
+        });
+      }
+    },
+    [isPomodoroMode, isBreak, pomodoroLoop]
+  );
+
+  useEffect(() => {
+    if (!isRunning) {
+      lastTickRef.current = null;
+      return;
     }
 
-    return () => clearInterval(intervalRef.current);
-  }, [isRunning, isPomodoroMode, isBreak, pomodoroLoop]);
+    if (!lastTickRef.current) {
+      lastTickRef.current = Date.now();
+    }
+
+    const tick = () => {
+      const now = Date.now();
+      const elapsedMs = now - (lastTickRef.current || now);
+      const deltaSecs = Math.floor(elapsedMs / 1000);
+      if (deltaSecs >= 1) {
+        lastTickRef.current += deltaSecs * 1000;
+        processDelta(deltaSecs);
+      }
+    };
+
+    intervalRef.current = setInterval(tick, 250);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible' || document.hasFocus()) {
+        tick();
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
+    window.addEventListener('focus', handleVisibilityOrFocus);
+
+    return () => {
+      clearInterval(intervalRef.current);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+    };
+  }, [isRunning, processDelta]);
 
   const formatTime = (seconds) => {
     const hrs = Math.floor(seconds / 3600);
@@ -258,9 +311,13 @@ function App() {
     }
   };
 
-  const handleResetYear = () => {
-    if (window.confirm("Are you sure you want to reset this year's stats?")) {
-      setYearTime(0);
+  const handleResetTotal = () => {
+    if (
+      window.confirm(
+        "⚠️ WARNING: Are you sure you want to reset your TOTAL lifetime study time? This action cannot be undone."
+      )
+    ) {
+      setTotalTime(0);
     }
   };
 
@@ -407,9 +464,10 @@ function App() {
 
   return (
     <div className="relative min-h-screen overflow-x-hidden bg-background text-foreground">
-      {/* Ambient backdrop */}
-      <div className="pointer-events-none absolute inset-0 -z-10">
-        <div className="absolute -top-48 left-1/2 size-[40rem] -translate-x-1/2 rounded-full bg-primary/10 blur-[120px]" />
+      {/* Ambient warm cream backdrop */}
+      <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
+        <div className="absolute -top-48 left-1/2 size-[44rem] -translate-x-1/2 rounded-full bg-amber-200/30 blur-[130px]" />
+        <div className="absolute bottom-0 right-0 size-[32rem] rounded-full bg-rose-200/20 blur-[140px]" />
       </div>
 
       <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
@@ -445,7 +503,6 @@ function App() {
             >
               {user.email?.[0] ?? 'U'}
             </div>
-            <ModeToggle />
             <Button variant="outline" size="sm" onClick={logout} className="gap-2">
               <LogOut className="size-4" />
               <span className="hidden sm:inline">Log out</span>
@@ -482,12 +539,13 @@ function App() {
                 onReset: handleResetMonth,
               },
               {
-                key: 'year',
-                label: 'This Year',
-                icon: <YearLogo className="size-6" />,
-                value: formatDuration(yearTime),
+                key: 'total',
+                label: 'Total Time',
+                icon: <SparklesLogo className="size-6" />,
+                value: formatDuration(totalTime),
                 accent: 'text-chart-3',
-                onReset: handleResetYear,
+                onReset: handleResetTotal,
+                isDestructive: true,
               },
             ]}
           />
@@ -897,15 +955,21 @@ function PeriodStat({ items }) {
               </p>
             </div>
           </div>
-          <Button
-            variant="ghost"
-            size="icon"
-            onClick={current.onReset}
-            className="shrink-0 rounded-lg text-muted-foreground hover:text-foreground"
-            title={`Reset ${current.label}`}
-          >
-            <RotateCcw className="size-4" />
-          </Button>
+          {current.onReset && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={current.onReset}
+              className={`shrink-0 rounded-lg transition-colors ${
+                current.isDestructive
+                  ? 'border border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/20 hover:text-destructive'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+              title={`Reset ${current.label}`}
+            >
+              <RotateCcw className="size-4" />
+            </Button>
+          )}
         </CardContent>
       </Card>
     </motion.div>
