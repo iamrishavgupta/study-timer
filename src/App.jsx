@@ -19,6 +19,8 @@ import {
   Flame,
   Tag,
   ChevronDown,
+  Pencil,
+  X,
 } from 'lucide-react';
 
 import { db } from './firebase';
@@ -28,6 +30,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
 import { StopwatchDevice, formatDeviceTime, STOPWATCH_CYAN } from '@/components/StopwatchDevice';
+import { ModeToggle } from '@/components/mode-toggle';
 import { SevenSegmentDisplay } from '@/components/SevenSegmentDisplay';
 import { WeeklyChart } from '@/components/WeeklyChart';
 import { SubjectBreakdown } from '@/components/SubjectBreakdown';
@@ -47,9 +50,14 @@ import {
   getUniqueSubjects,
   dateKey,
   getWeekKey,
+  monthKey,
+  sumTodaySessions,
+  sumWeekSessions,
+  sumMonthSessions,
 } from '@/lib/stats';
 
 const GOAL_PRESETS = [1, 2, 4, 6, 8, 12];
+const SESSIONS_PREVIEW = 5;
 
 function App() {
   const { user, loading: authLoading, logout } = useAuth();
@@ -67,6 +75,11 @@ function App() {
   const [sessionName, setSessionName] = useState('');
   const [sessionSubject, setSessionSubject] = useState('');
   const [showNameInput, setShowNameInput] = useState(false);
+  const [editingId, setEditingId] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [editSubject, setEditSubject] = useState('');
+  const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
+  const [showAllSessions, setShowAllSessions] = useState(false);
   const [dailyGoal, setDailyGoal] = useState(4 * 3600);
   const [showGoalSettings, setShowGoalSettings] = useState(false);
 
@@ -77,6 +90,9 @@ function App() {
 
   const lastTickRef = useRef(null);
   const intervalRef = useRef(null);
+  // Tracks the period keys currently shown, so we can roll the counters over
+  // live (e.g. across midnight) while the tab stays open.
+  const periodRef = useRef({ date: null, week: null, month: null });
   const audioRef = useRef(new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSwFJHfH8N2QQAoUXrTp66hVFApGn+DyvmwhBSyBzvLYiTcIGWi77eefTRAMUKfj8LZjHAY4ktfyzHksBSR3x/DdkEAKFF606+uoVRQKRp/g8r5sIQUsgc7y2Ik3CBlou+3nn00QDFA='));
 
   // Load this user's data from Firestore whenever they log in
@@ -93,22 +109,34 @@ function App() {
       const now = new Date();
       const todayKey = dateKey(now);
       const weekKey = getWeekKey(now);
-      const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+      const monthK = monthKey(now);
       try {
         const snap = await getDoc(doc(db, 'users', user.uid));
         if (cancelled) return;
 
         if (snap.exists()) {
           const d = snap.data();
+          const loadedSessions = Array.isArray(d.sessions) ? d.sessions : [];
           setTotalTime(d.totalTime || 0);
           setTime(0);
-          setSessions(Array.isArray(d.sessions) ? d.sessions : []);
+          setSessions(loadedSessions);
           setPomodoroLoop(d.pomodoroLoop ?? true);
           setDailyGoal(d.dailyGoal || 4 * 3600);
 
-          setTodayTime(d.lastDate === todayKey ? d.todayTime || 0 : 0);
-          setWeekTime(d.lastWeek === weekKey ? d.weekTime || 0 : 0);
-          setMonthTime(d.lastMonth === monthKey ? d.monthTime || 0 : 0);
+          // If the stored period still matches, keep the live counter (it may
+          // include time tracked without saving a session). Otherwise the
+          // period has rolled over, so re-seed it from this period's saved
+          // sessions rather than blindly zeroing it.
+          setTodayTime(
+            d.lastDate === todayKey ? d.todayTime || 0 : sumTodaySessions(loadedSessions, now)
+          );
+          setWeekTime(
+            d.lastWeek === weekKey ? d.weekTime || 0 : sumWeekSessions(loadedSessions, now)
+          );
+          setMonthTime(
+            d.lastMonth === monthK ? d.monthTime || 0 : sumMonthSessions(loadedSessions, now)
+          );
+          periodRef.current = { date: todayKey, week: weekKey, month: monthK };
         } else {
           setTime(0);
           setSessions([]);
@@ -118,6 +146,7 @@ function App() {
           setMonthTime(0);
           setPomodoroLoop(true);
           setDailyGoal(4 * 3600);
+          periodRef.current = { date: todayKey, week: weekKey, month: monthK };
         }
       } catch (err) {
         console.error('Failed to load data from Firestore:', err);
@@ -141,7 +170,7 @@ function App() {
     const now = new Date();
     const todayKey = dateKey(now);
     const weekKey = getWeekKey(now);
-    const monthKey = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
+    const monthK = monthKey(now);
     try {
       await setDoc(
         doc(db, 'users', user.uid),
@@ -155,7 +184,7 @@ function App() {
           dailyGoal: s.dailyGoal,
           lastDate: todayKey,
           lastWeek: weekKey,
-          lastMonth: monthKey,
+          lastMonth: monthK,
         },
         { merge: true }
       );
@@ -190,6 +219,47 @@ function App() {
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
   }, [saveData]);
+
+  // Roll the period counters over live when the calendar day/week/month
+  // changes while the tab stays open. The stopwatch value and running state
+  // are left untouched, so a paused timer resumes exactly where it was.
+  useEffect(() => {
+    if (!user || !dataLoaded) return;
+
+    const check = () => {
+      const now = new Date();
+      const tKey = dateKey(now);
+      const wKey = getWeekKey(now);
+      const mKey = monthKey(now);
+      const p = periodRef.current;
+
+      if (p.date && tKey !== p.date) {
+        setTodayTime(0);
+        p.date = tKey;
+      }
+      if (p.week && wKey !== p.week) {
+        setWeekTime(0);
+        p.week = wKey;
+      }
+      if (p.month && mKey !== p.month) {
+        setMonthTime(0);
+        p.month = mKey;
+      }
+    };
+
+    const id = setInterval(check, 30000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' || document.hasFocus()) check();
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+
+    return () => {
+      clearInterval(id);
+      document.removeEventListener('visibilitychange', onVisible);
+      window.removeEventListener('focus', onVisible);
+    };
+  }, [user, dataLoaded]);
 
   const processDelta = useCallback(
     (deltaSecs) => {
@@ -359,7 +429,35 @@ function App() {
   };
 
   const deleteSession = (id) => {
-    setSessions(sessions.filter((s) => s.id !== id));
+    const session = sessions.find((s) => s.id === id);
+    const label = session?.name ? `"${session.name}"` : 'this session';
+    if (window.confirm(`Delete ${label}? This action cannot be undone.`)) {
+      setSessions(sessions.filter((s) => s.id !== id));
+    }
+  };
+
+  const startEditSession = (session) => {
+    setEditingId(session.id);
+    setEditName(session.name);
+    setEditSubject(session.subject || '');
+  };
+
+  const cancelEditSession = () => {
+    setEditingId(null);
+    setEditName('');
+    setEditSubject('');
+  };
+
+  const saveEditSession = () => {
+    const name = editName.trim();
+    setSessions(
+      sessions.map((s) =>
+        s.id === editingId
+          ? { ...s, name: name || s.name, subject: editSubject.trim() }
+          : s
+      )
+    );
+    cancelEditSession();
   };
 
   const displayTime = isPomodoroMode ? formatTime(pomodoroTime) : formatTime(time);
@@ -369,6 +467,7 @@ function App() {
   const streak = getStreak(sessions);
   const subjectBreakdown = getSubjectBreakdown(sessions);
   const uniqueSubjects = getUniqueSubjects(sessions);
+  const visibleSessions = showAllSessions ? sessions : sessions.slice(0, SESSIONS_PREVIEW);
   const goalProgress = dailyGoal > 0 ? todayTime / dailyGoal : 0;
   const goalReached = goalProgress >= 1;
 
@@ -503,6 +602,7 @@ function App() {
             >
               {user.email?.[0] ?? 'U'}
             </div>
+            <ModeToggle />
             <Button variant="outline" size="sm" onClick={logout} className="gap-2">
               <LogOut className="size-4" />
               <span className="hidden sm:inline">Log out</span>
@@ -793,12 +893,42 @@ function App() {
               <SparklesLogo className="size-5" />
               <h2 className="text-lg font-semibold">Study Sessions</h2>
               {sessions.length > 0 && (
-                <span className="ml-auto rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-                  {sessions.length}
-                </span>
+                <div className="ml-auto flex items-center gap-2">
+                  <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
+                    {sessions.length}
+                  </span>
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    onClick={() => setSessionsCollapsed((c) => !c)}
+                    title={sessionsCollapsed ? 'Expand list' : 'Minimize list'}
+                    aria-label={sessionsCollapsed ? 'Expand sessions list' : 'Minimize sessions list'}
+                  >
+                    <ChevronDown
+                      className={`size-4 transition-transform duration-200 ${
+                        sessionsCollapsed ? '-rotate-90' : ''
+                      }`}
+                    />
+                  </Button>
+                </div>
               )}
             </div>
 
+            <datalist id="edit-subject-suggestions">
+              {uniqueSubjects.map((s) => (
+                <option key={s} value={s} />
+              ))}
+            </datalist>
+
+            <AnimatePresence initial={false}>
+              {!sessionsCollapsed && (
+                <motion.div
+                  key="sessions-body"
+                  initial={{ opacity: 0, height: 0 }}
+                  animate={{ opacity: 1, height: 'auto' }}
+                  exit={{ opacity: 0, height: 0 }}
+                  className="overflow-hidden"
+                >
             {sessions.length === 0 ? (
               <div className="flex flex-col items-center gap-2 py-10 text-center">
                 <div className="flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground">
@@ -811,7 +941,7 @@ function App() {
             ) : (
               <div className="flex flex-col gap-2">
                 <AnimatePresence initial={false}>
-                  {sessions.map((session) => (
+                  {visibleSessions.map((session) => (
                     <motion.div
                       key={session.id}
                       layout
@@ -823,35 +953,116 @@ function App() {
                       <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
                         <Check className="size-4" />
                       </div>
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2">
-                          <p className="truncate text-sm font-medium">{session.name}</p>
-                          {session.subject && (
-                            <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                              {session.subject}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-xs text-muted-foreground">
-                          {new Date(session.timestamp).toLocaleString()}
-                        </p>
-                      </div>
-                      <span className="rounded-md bg-secondary px-2.5 py-1 font-mono text-sm font-semibold tabular-nums text-secondary-foreground">
-                        {formatDuration(session.duration)}
-                      </span>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        onClick={() => deleteSession(session.id)}
-                        className="text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
-                      >
-                        <Trash2 className="size-4" />
-                      </Button>
+
+                      {editingId === session.id ? (
+                        <>
+                          <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+                            <Input
+                              value={editName}
+                              onChange={(e) => setEditName(e.target.value)}
+                              placeholder="Session name"
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') saveEditSession();
+                                if (e.key === 'Escape') cancelEditSession();
+                              }}
+                              autoFocus
+                              className="h-8"
+                            />
+                            <Input
+                              value={editSubject}
+                              onChange={(e) => setEditSubject(e.target.value)}
+                              placeholder="Subject"
+                              list="edit-subject-suggestions"
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') saveEditSession();
+                                if (e.key === 'Escape') cancelEditSession();
+                              }}
+                              className="h-8 sm:max-w-[160px]"
+                            />
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={saveEditSession}
+                              className="text-success hover:text-success"
+                              title="Save changes"
+                            >
+                              <Check className="size-4" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              onClick={cancelEditSession}
+                              className="text-muted-foreground"
+                              title="Cancel"
+                            >
+                              <X className="size-4" />
+                            </Button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2">
+                              <p className="truncate text-sm font-medium">{session.name}</p>
+                              {session.subject && (
+                                <span className="shrink-0 rounded-full bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                                  {session.subject}
+                                </span>
+                              )}
+                            </div>
+                            <p className="text-xs text-muted-foreground">
+                              {new Date(session.timestamp).toLocaleString()}
+                            </p>
+                          </div>
+                          <span className="rounded-md bg-secondary px-2.5 py-1 font-mono text-sm font-semibold tabular-nums text-secondary-foreground">
+                            {formatDuration(session.duration)}
+                          </span>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => startEditSession(session)}
+                            className="text-muted-foreground opacity-0 transition-opacity hover:text-primary group-hover:opacity-100"
+                            title="Edit session"
+                          >
+                            <Pencil className="size-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
+                            onClick={() => deleteSession(session.id)}
+                            className="text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                            title="Delete session"
+                          >
+                            <Trash2 className="size-4" />
+                          </Button>
+                        </>
+                      )}
                     </motion.div>
                   ))}
                 </AnimatePresence>
+
+                {sessions.length > SESSIONS_PREVIEW && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setShowAllSessions((v) => !v)}
+                    className="mt-1 self-center text-muted-foreground"
+                  >
+                    {showAllSessions ? 'Show less' : `Show all ${sessions.length}`}
+                    <ChevronDown
+                      className={`size-4 transition-transform duration-200 ${
+                        showAllSessions ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </Button>
+                )}
               </div>
             )}
+                </motion.div>
+              )}
+            </AnimatePresence>
           </CardContent>
         </Card>
 

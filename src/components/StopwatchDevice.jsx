@@ -9,7 +9,8 @@ export function formatDeviceTime(seconds) {
   if (s >= 3600) {
     const h = Math.floor(s / 3600);
     const m = Math.floor((s % 3600) / 60);
-    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+    const sec = s % 60;
+    return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}`;
   }
   const m = Math.floor(s / 60);
   const sec = s % 60;
@@ -62,6 +63,7 @@ export function StopwatchDevice({
 }) {
   const display = formatDeviceTime(time);
   const colonOn = running ? Math.floor(time) % 2 === 0 : true;
+  const hasHours = display.length > 5; // "HH:MM:SS" vs "MM:SS"
 
   // Compute how many radial red segments are lit (0 to 60)
   const secondsInMin = Math.floor(time) % 60;
@@ -165,7 +167,10 @@ export function StopwatchDevice({
 
       {/* --- CENTER DIGITAL NEON RED SEVEN SEGMENT DISPLAY --- */}
       <div
-        className="absolute left-1/2 top-[57.6%] -translate-x-1/2 -translate-y-1/2 w-[34%] cursor-pointer flex items-center justify-center"
+        className={cn(
+          'absolute left-1/2 top-[57.6%] -translate-x-1/2 -translate-y-1/2 cursor-pointer flex items-center justify-center',
+          hasHours ? 'w-[48%]' : 'w-[34%]'
+        )}
         onClick={onToggle}
         title={running ? 'Pause Stopwatch' : 'Start Stopwatch'}
       >

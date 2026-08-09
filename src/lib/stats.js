@@ -7,11 +7,18 @@ export function dateKey(value) {
   ).padStart(2, '0')}`;
 }
 
+// ISO-style week key: weeks start on Monday.
 export function getWeekKey(date = new Date()) {
   const d = new Date(date);
+  const diff = (d.getDay() + 6) % 7; // days since Monday (Sun=6, Mon=0 … Sat=5)
   const startOfWeek = new Date(d);
-  startOfWeek.setDate(d.getDate() - d.getDay());
+  startOfWeek.setDate(d.getDate() - diff);
   return dateKey(startOfWeek);
+}
+
+export function monthKey(value = new Date()) {
+  const d = new Date(value);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
 export function formatDuration(seconds) {
@@ -21,11 +28,12 @@ export function formatDuration(seconds) {
   return `${mins}m`;
 }
 
-// Current calendar week (Sunday -> Saturday) with total study seconds per day.
+// Current calendar week (Monday -> Sunday) with total study seconds per day.
 export function getWeeklyData(sessions) {
   const today = new Date();
   const startOfWeek = new Date(today);
-  startOfWeek.setDate(today.getDate() - today.getDay()); // back to Sunday
+  const diff = (today.getDay() + 6) % 7; // days since Monday
+  startOfWeek.setDate(today.getDate() - diff); // back to Monday
 
   const todayKey = dateKey(today);
   const days = [];
@@ -80,6 +88,33 @@ export function getSubjectBreakdown(sessions) {
   return Object.entries(map)
     .map(([name, value]) => ({ name, value, pct: total ? value / total : 0 }))
     .sort((a, b) => b.value - a.value);
+}
+
+// Total saved-session seconds that fall in "today" for the given reference date.
+export function sumTodaySessions(sessions, ref = new Date()) {
+  const key = dateKey(ref);
+  return (sessions || []).reduce(
+    (sum, s) => sum + (dateKey(s.timestamp) === key ? s.duration || 0 : 0),
+    0
+  );
+}
+
+// Total saved-session seconds that fall in the current (Monday-based) week.
+export function sumWeekSessions(sessions, ref = new Date()) {
+  const key = getWeekKey(ref);
+  return (sessions || []).reduce(
+    (sum, s) => sum + (getWeekKey(s.timestamp) === key ? s.duration || 0 : 0),
+    0
+  );
+}
+
+// Total saved-session seconds that fall in the current month.
+export function sumMonthSessions(sessions, ref = new Date()) {
+  const key = monthKey(ref);
+  return (sessions || []).reduce(
+    (sum, s) => sum + (monthKey(s.timestamp) === key ? s.duration || 0 : 0),
+    0
+  );
 }
 
 export function getUniqueSubjects(sessions) {
