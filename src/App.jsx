@@ -34,6 +34,7 @@ import { ModeToggle } from '@/components/mode-toggle';
 import { SevenSegmentDisplay } from '@/components/SevenSegmentDisplay';
 import { WeeklyChart } from '@/components/WeeklyChart';
 import { SubjectBreakdown } from '@/components/SubjectBreakdown';
+import { CalendarHeatmap } from '@/components/CalendarHeatmap';
 import {
   StopwatchLogo,
   TrendingUpLogo,
@@ -57,7 +58,18 @@ import {
 } from '@/lib/stats';
 
 const GOAL_PRESETS = [1, 2, 4, 6, 8, 12];
+const WEEKLY_GOAL_PRESETS = [5, 10, 15, 20, 30, 40];
 const SESSIONS_PREVIEW = 5;
+// Cap for auto-resuming a running timer after reload/crash. If more than this
+// much real time has passed since the last save, we assume the user simply
+// forgot to pause and resume paused at the last known value instead of
+// crediting the whole gap.
+const RESUME_MAX_SECONDS = 8 * 3600;
+
+// Default Pomodoro settings (minutes, and how many work sessions before a long break)
+const DEFAULT_POMODORO = { work: 25, shortBreak: 5, longBreak: 15, longBreakEvery: 4 };
+
+const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 
 function App() {
   const { user, loading: authLoading, logout } = useAuth();
@@ -82,11 +94,17 @@ function App() {
   const [showAllSessions, setShowAllSessions] = useState(false);
   const [dailyGoal, setDailyGoal] = useState(4 * 3600);
   const [showGoalSettings, setShowGoalSettings] = useState(false);
+  const [weeklyGoal, setWeeklyGoal] = useState(20 * 3600);
+  const [showWeekGoalSettings, setShowWeekGoalSettings] = useState(false);
 
   const [pomodoroTime, setPomodoroTime] = useState(25 * 60);
   const [isBreak, setIsBreak] = useState(false);
+  const [isLongBreak, setIsLongBreak] = useState(false);
   const [pomodoroLoop, setPomodoroLoop] = useState(true);
   const [showPomodoroSettings, setShowPomodoroSettings] = useState(false);
+  const [pomodoroConfig, setPomodoroConfig] = useState(DEFAULT_POMODORO);
+  const [pomodoroCount, setPomodoroCount] = useState(0);
+  const pomodoroCountRef = useRef(0);
 
   const lastTickRef = useRef(null);
   const intervalRef = useRef(null);
@@ -117,25 +135,47 @@ function App() {
         if (snap.exists()) {
           const d = snap.data();
           const loadedSessions = Array.isArray(d.sessions) ? d.sessions : [];
-          setTotalTime(d.totalTime || 0);
-          setTime(0);
           setSessions(loadedSessions);
           setPomodoroLoop(d.pomodoroLoop ?? true);
+          setPomodoroConfig({ ...DEFAULT_POMODORO, ...(d.pomodoroConfig || {}) });
           setDailyGoal(d.dailyGoal || 4 * 3600);
+          setWeeklyGoal(d.weeklyGoal || 20 * 3600);
+
+          // Resume the stopwatch where it left off. If it was running at the
+          // last save, credit the real time that elapsed while the tab was
+          // closed — unless the gap is implausibly large (likely left running
+          // by accident), in which case resume paused at the last value.
+          const savedElapsed = d.timerElapsed || 0;
+          let resumeElapsed = savedElapsed;
+          let resumeRunning = false;
+          let offline = 0;
+          if (d.timerRunning && d.timerUpdatedAt) {
+            const gap = Math.max(0, Math.floor((now.getTime() - d.timerUpdatedAt) / 1000));
+            if (gap <= RESUME_MAX_SECONDS) {
+              offline = gap;
+              resumeElapsed = savedElapsed + gap;
+              resumeRunning = true;
+            }
+          }
+          setTime(resumeElapsed);
+          setIsRunning(resumeRunning);
 
           // If the stored period still matches, keep the live counter (it may
           // include time tracked without saving a session). Otherwise the
           // period has rolled over, so re-seed it from this period's saved
-          // sessions rather than blindly zeroing it.
-          setTodayTime(
-            d.lastDate === todayKey ? d.todayTime || 0 : sumTodaySessions(loadedSessions, now)
-          );
-          setWeekTime(
-            d.lastWeek === weekKey ? d.weekTime || 0 : sumWeekSessions(loadedSessions, now)
-          );
-          setMonthTime(
-            d.lastMonth === monthK ? d.monthTime || 0 : sumMonthSessions(loadedSessions, now)
-          );
+          // sessions rather than blindly zeroing it. Add the offline gap so
+          // the counters stay in sync with the resumed stopwatch.
+          const baseToday =
+            d.lastDate === todayKey ? d.todayTime || 0 : sumTodaySessions(loadedSessions, now);
+          const baseWeek =
+            d.lastWeek === weekKey ? d.weekTime || 0 : sumWeekSessions(loadedSessions, now);
+          const baseMonth =
+            d.lastMonth === monthK ? d.monthTime || 0 : sumMonthSessions(loadedSessions, now);
+
+          setTodayTime(baseToday + offline);
+          setWeekTime(baseWeek + offline);
+          setMonthTime(baseMonth + offline);
+          setTotalTime((d.totalTime || 0) + offline);
           periodRef.current = { date: todayKey, week: weekKey, month: monthK };
         } else {
           setTime(0);
@@ -145,7 +185,9 @@ function App() {
           setTodayTime(0);
           setMonthTime(0);
           setPomodoroLoop(true);
+          setPomodoroConfig(DEFAULT_POMODORO);
           setDailyGoal(4 * 3600);
+          setWeeklyGoal(20 * 3600);
           periodRef.current = { date: todayKey, week: weekKey, month: monthK };
         }
       } catch (err) {
@@ -162,7 +204,7 @@ function App() {
 
   // Always-current snapshot of state so saveData never reads stale values
   const stateRef = useRef({});
-  stateRef.current = { time, todayTime, weekTime, monthTime, totalTime, sessions, pomodoroLoop, dailyGoal };
+  stateRef.current = { time, todayTime, weekTime, monthTime, totalTime, sessions, pomodoroLoop, pomodoroConfig, dailyGoal, weeklyGoal, isRunning };
 
   const saveData = useCallback(async () => {
     if (!user || !dataLoaded) return;
@@ -181,10 +223,16 @@ function App() {
           monthTime: s.monthTime,
           sessions: s.sessions,
           pomodoroLoop: s.pomodoroLoop,
+          pomodoroConfig: s.pomodoroConfig,
           dailyGoal: s.dailyGoal,
+          weeklyGoal: s.weeklyGoal,
           lastDate: todayKey,
           lastWeek: weekKey,
           lastMonth: monthK,
+          // Persist the live stopwatch so it can resume after reload/crash.
+          timerElapsed: s.time,
+          timerRunning: s.isRunning,
+          timerUpdatedAt: now.getTime(),
         },
         { merge: true }
       );
@@ -212,7 +260,12 @@ function App() {
   useEffect(() => {
     if (dataLoaded) saveData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [dailyGoal]);
+  }, [dailyGoal, weeklyGoal]);
+
+  useEffect(() => {
+    if (dataLoaded) saveData();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pomodoroConfig, pomodoroLoop]);
 
   useEffect(() => {
     const handler = () => saveData();
@@ -272,11 +325,18 @@ function App() {
       setTotalTime((prev) => prev + deltaSecs);
 
       if (isPomodoroMode) {
+        const workSecs = pomodoroConfig.work * 60;
+        const shortSecs = pomodoroConfig.shortBreak * 60;
+        const longSecs = pomodoroConfig.longBreak * 60;
+        const every = Math.max(1, pomodoroConfig.longBreakEvery);
+
         setPomodoroTime((currentPomoTime) => {
           let remainingDelta = deltaSecs;
           let pTime = currentPomoTime;
           let breakState = isBreak;
-          let loopState = pomodoroLoop;
+          let longState = isLongBreak;
+          let count = pomodoroCountRef.current;
+          const loopState = pomodoroLoop;
           let timerShouldStop = false;
 
           while (remainingDelta > 0 && !timerShouldStop) {
@@ -289,22 +349,44 @@ function App() {
                 audioRef.current.play().catch(() => {});
               } catch (e) {}
 
-              if (loopState) {
-                breakState = !breakState;
-                setIsBreak(breakState);
-                pTime = breakState ? 5 * 60 : 25 * 60;
+              if (!breakState) {
+                // A work session just finished.
+                count += 1;
+                if (loopState) {
+                  breakState = true;
+                  longState = count % every === 0; // long break every Nth work session
+                  pTime = longState ? longSecs : shortSecs;
+                } else {
+                  pTime = 0;
+                  timerShouldStop = true;
+                  setIsRunning(false);
+                }
               } else {
-                pTime = 0;
-                timerShouldStop = true;
-                setIsRunning(false);
+                // A break just finished -> back to work.
+                breakState = false;
+                longState = false;
+                if (loopState) {
+                  pTime = workSecs;
+                } else {
+                  pTime = 0;
+                  timerShouldStop = true;
+                  setIsRunning(false);
+                }
               }
             }
+          }
+
+          if (breakState !== isBreak) setIsBreak(breakState);
+          if (longState !== isLongBreak) setIsLongBreak(longState);
+          if (count !== pomodoroCountRef.current) {
+            pomodoroCountRef.current = count;
+            setPomodoroCount(count);
           }
           return pTime;
         });
       }
     },
-    [isPomodoroMode, isBreak, pomodoroLoop]
+    [isPomodoroMode, isBreak, isLongBreak, pomodoroLoop, pomodoroConfig]
   );
 
   useEffect(() => {
@@ -360,7 +442,13 @@ function App() {
   const handleReset = () => {
     setIsRunning(false);
     setTime(0);
-    setPomodoroTime(25 * 60);
+    setPomodoroTime(pomodoroConfig.work * 60);
+    setIsBreak(false);
+    setIsLongBreak(false);
+    setPomodoroCount(0);
+    pomodoroCountRef.current = 0;
+    // Persist the cleared timer so a reload doesn't resume a stale value.
+    setTimeout(() => saveData(), 0);
   };
 
   const handleResetToday = () => {
@@ -392,7 +480,14 @@ function App() {
   };
 
   const handleSaveSession = () => {
-    const sessionTime = isPomodoroMode ? 25 * 60 - pomodoroTime : time;
+    const workSecs = pomodoroConfig.work * 60;
+    // In Pomodoro mode, credit the elapsed focus time of the current work
+    // block (or a full block if we're mid-break); otherwise use the stopwatch.
+    const sessionTime = isPomodoroMode
+      ? isBreak
+        ? workSecs
+        : workSecs - pomodoroTime
+      : time;
 
     if (sessionTime <= 0 && time === 0) {
       alert('Please run the timer before saving a session!');
@@ -413,19 +508,44 @@ function App() {
     setSessionSubject('');
     setShowNameInput(false);
     setIsRunning(false);
-    setPomodoroTime(25 * 60);
+    setPomodoroTime(workSecs);
+    setIsBreak(false);
+    setIsLongBreak(false);
+    setPomodoroCount(0);
+    pomodoroCountRef.current = 0;
   };
 
   const togglePomodoroMode = () => {
     setIsPomodoroMode(!isPomodoroMode);
     if (!isPomodoroMode) {
-      setPomodoroTime(25 * 60);
+      setPomodoroTime(pomodoroConfig.work * 60);
       setIsBreak(false);
+      setIsLongBreak(false);
+      setPomodoroCount(0);
+      pomodoroCountRef.current = 0;
     }
   };
 
   const togglePomodoroLoop = () => {
     setPomodoroLoop(!pomodoroLoop);
+  };
+
+  const updatePomodoroConfig = (patch) => {
+    setPomodoroConfig((prev) => {
+      const next = {
+        work: clamp(patch.work ?? prev.work, 1, 180),
+        shortBreak: clamp(patch.shortBreak ?? prev.shortBreak, 1, 60),
+        longBreak: clamp(patch.longBreak ?? prev.longBreak, 1, 120),
+        longBreakEvery: clamp(patch.longBreakEvery ?? prev.longBreakEvery, 2, 12),
+      };
+      // If sitting idle at the start of a work phase, reflect a new work length now.
+      if (!isRunning && !isBreak) {
+        setPomodoroTime(next.work * 60);
+        setPomodoroCount(0);
+        pomodoroCountRef.current = 0;
+      }
+      return next;
+    });
   };
 
   const deleteSession = (id) => {
@@ -435,6 +555,38 @@ function App() {
       setSessions(sessions.filter((s) => s.id !== id));
     }
   };
+
+  // Keyboard shortcuts: Space = start/pause, R = reset, F = focus, Esc = exit focus.
+  useEffect(() => {
+    if (!user) return;
+
+    const onKeyDown = (e) => {
+      const t = e.target;
+      const tag = t?.tagName;
+      const typing =
+        tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || t?.isContentEditable;
+      if (typing || e.metaKey || e.ctrlKey || e.altKey) return;
+
+      const key = e.key.toLowerCase();
+      if (e.code === 'Space' || key === ' ') {
+        e.preventDefault();
+        if (isRunning) handlePause();
+        else handleStart();
+      } else if (key === 'r') {
+        e.preventDefault();
+        handleReset();
+      } else if (key === 'f') {
+        e.preventDefault();
+        setIsFullscreen((v) => !v);
+      } else if (key === 'escape' && isFullscreen) {
+        setIsFullscreen(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user, isRunning, isFullscreen, pomodoroConfig]);
 
   const startEditSession = (session) => {
     setEditingId(session.id);
@@ -470,6 +622,8 @@ function App() {
   const visibleSessions = showAllSessions ? sessions : sessions.slice(0, SESSIONS_PREVIEW);
   const goalProgress = dailyGoal > 0 ? todayTime / dailyGoal : 0;
   const goalReached = goalProgress >= 1;
+  const weekProgress = weeklyGoal > 0 ? weekTime / weeklyGoal : 0;
+  const weekGoalReached = weekProgress >= 1;
 
   // While Firebase checks the existing session, show a simple loader
   if (authLoading) {
@@ -505,7 +659,7 @@ function App() {
             }`}
           >
             {isBreak ? <Coffee className="size-4" /> : <Target className="size-4" />}
-            {isBreak ? 'Break Time' : 'Focus Time'}
+            {isBreak ? (isLongBreak ? 'Long Break' : 'Short Break') : 'Focus Time'}
           </div>
         )}
 
@@ -692,7 +846,13 @@ function App() {
                   }`}
                 >
                   {isBreak ? <Coffee className="size-3.5" /> : <Target className="size-3.5" />}
-                  {isBreak ? 'Break Time' : 'Focus Time'}
+                  {isBreak ? (isLongBreak ? 'Long Break' : 'Short Break') : 'Focus Time'}
+                  {!isBreak && (
+                    <span className="opacity-70">
+                      · {(pomodoroCount % pomodoroConfig.longBreakEvery) + 1}/
+                      {pomodoroConfig.longBreakEvery}
+                    </span>
+                  )}
                 </motion.div>
               )}
             </AnimatePresence>
@@ -711,15 +871,46 @@ function App() {
                 onReset={handleReset}
                 className="w-60 sm:w-64"
               />
-              <div className="text-xs text-muted-foreground">
-                {formatDuration(todayTime)} / {dailyGoal / 3600}h
-              </div>
-              <div
-                className={`text-[11px] font-semibold ${
-                  goalReached ? 'text-success' : 'text-primary'
-                }`}
-              >
-                {goalReached ? '🎉 Goal reached!' : `${Math.round(goalProgress * 100)}% of goal`}
+              <div className="flex w-full max-w-xs items-start justify-center gap-8">
+                {/* Daily progress */}
+                <div className="flex flex-col items-center gap-1">
+                  <span className="text-xs text-muted-foreground">
+                    Today · {formatDuration(todayTime)} / {dailyGoal / 3600}h
+                  </span>
+                  <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={`h-full rounded-full ${goalReached ? 'bg-success' : 'bg-primary'}`}
+                      style={{ width: `${Math.min(100, goalProgress * 100)}%` }}
+                    />
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      goalReached ? 'text-success' : 'text-primary'
+                    }`}
+                  >
+                    {goalReached ? '🎉 Reached!' : `${Math.round(goalProgress * 100)}%`}
+                  </span>
+                </div>
+
+                {/* Weekly progress */}
+                <div className="flex flex-col items-center gap-1">
+                  <span className="text-xs text-muted-foreground">
+                    Week · {formatDuration(weekTime)} / {weeklyGoal / 3600}h
+                  </span>
+                  <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
+                    <div
+                      className={`h-full rounded-full ${weekGoalReached ? 'bg-success' : 'bg-primary'}`}
+                      style={{ width: `${Math.min(100, weekProgress * 100)}%` }}
+                    />
+                  </div>
+                  <span
+                    className={`text-[11px] font-semibold ${
+                      weekGoalReached ? 'text-success' : 'text-primary'
+                    }`}
+                  >
+                    {weekGoalReached ? '🎉 Reached!' : `${Math.round(weekProgress * 100)}%`}
+                  </span>
+                </div>
               </div>
             </motion.div>
 
@@ -756,6 +947,39 @@ function App() {
               </AnimatePresence>
             </div>
 
+            {/* Weekly goal editor */}
+            <div className="flex flex-col items-center gap-2">
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowWeekGoalSettings(!showWeekGoalSettings)}
+                className="text-muted-foreground"
+              >
+                <CalendarLogo className="size-4" /> Weekly goal: {weeklyGoal / 3600}h
+              </Button>
+              <AnimatePresence>
+                {showWeekGoalSettings && (
+                  <motion.div
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    className="flex gap-1.5 overflow-hidden"
+                  >
+                    {WEEKLY_GOAL_PRESETS.map((h) => (
+                      <Button
+                        key={h}
+                        size="sm"
+                        variant={weeklyGoal === h * 3600 ? 'default' : 'outline'}
+                        onClick={() => setWeeklyGoal(h * 3600)}
+                      >
+                        {h}h
+                      </Button>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+
             {/* Pomodoro settings */}
             {isPomodoroMode && (
               <div className="flex flex-col items-center gap-2">
@@ -773,16 +997,50 @@ function App() {
                       initial={{ opacity: 0, height: 0 }}
                       animate={{ opacity: 1, height: 'auto' }}
                       exit={{ opacity: 0, height: 0 }}
-                      className="flex items-center gap-3 overflow-hidden text-sm"
+                      className="flex flex-col items-center gap-3 overflow-hidden rounded-xl border bg-card/50 p-4 text-sm"
                     >
-                      <span className="text-muted-foreground">Auto loop breaks</span>
-                      <Button
-                        size="sm"
-                        variant={pomodoroLoop ? 'success' : 'outline'}
-                        onClick={togglePomodoroLoop}
-                      >
-                        {pomodoroLoop ? 'On' : 'Off'}
-                      </Button>
+                      <div className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+                        <DurationField
+                          label="Focus"
+                          value={pomodoroConfig.work}
+                          onChange={(v) => updatePomodoroConfig({ work: v })}
+                          min={1}
+                          max={180}
+                        />
+                        <DurationField
+                          label="Short break"
+                          value={pomodoroConfig.shortBreak}
+                          onChange={(v) => updatePomodoroConfig({ shortBreak: v })}
+                          min={1}
+                          max={60}
+                        />
+                        <DurationField
+                          label="Long break"
+                          value={pomodoroConfig.longBreak}
+                          onChange={(v) => updatePomodoroConfig({ longBreak: v })}
+                          min={1}
+                          max={120}
+                        />
+                        <DurationField
+                          label="Long break every"
+                          value={pomodoroConfig.longBreakEvery}
+                          onChange={(v) => updatePomodoroConfig({ longBreakEvery: v })}
+                          min={2}
+                          max={12}
+                          unit="×"
+                        />
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <span className="text-muted-foreground">Auto loop breaks</span>
+                        <Button
+                          size="sm"
+                          variant={pomodoroLoop ? 'success' : 'outline'}
+                          onClick={togglePomodoroLoop}
+                        >
+                          {pomodoroLoop ? 'On' : 'Off'}
+                        </Button>
+                      </div>
                     </motion.div>
                   )}
                 </AnimatePresence>
@@ -792,16 +1050,16 @@ function App() {
             {/* Controls */}
             <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-4">
               {!isRunning ? (
-                <Button size="lg" onClick={handleStart} className="w-full">
+                <Button size="lg" onClick={handleStart} className="w-full" title="Start (Space)">
                   <Play className="fill-current" /> Start
                 </Button>
               ) : (
-                <Button size="lg" variant="secondary" onClick={handlePause} className="w-full">
+                <Button size="lg" variant="secondary" onClick={handlePause} className="w-full" title="Pause (Space)">
                   <Pause className="fill-current" /> Pause
                 </Button>
               )}
 
-              <Button size="lg" variant="outline" onClick={handleReset} className="w-full">
+              <Button size="lg" variant="outline" onClick={handleReset} className="w-full" title="Reset (R)">
                 <RotateCcw /> Reset
               </Button>
 
@@ -819,6 +1077,7 @@ function App() {
                 variant="outline"
                 onClick={() => setIsFullscreen(true)}
                 className="w-full"
+                title="Focus mode (F)"
               >
                 <Maximize2 /> Focus
               </Button>
@@ -884,6 +1143,11 @@ function App() {
         <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <WeeklyChart data={weeklyData} />
           <SubjectBreakdown data={subjectBreakdown} />
+        </div>
+
+        {/* Activity heatmap */}
+        <div className="mb-6">
+          <CalendarHeatmap sessions={sessions} />
         </div>
 
         {/* Sessions */}
@@ -1072,6 +1336,27 @@ function App() {
         </footer>
       </div>
     </div>
+  );
+}
+
+function DurationField({ label, value, onChange, min = 1, max = 999, unit = 'min' }) {
+  return (
+    <label className="flex flex-col items-center gap-1">
+      <span className="text-xs text-muted-foreground">{label}</span>
+      <Input
+        type="number"
+        inputMode="numeric"
+        min={min}
+        max={max}
+        value={value}
+        onChange={(e) => {
+          const n = parseInt(e.target.value, 10);
+          if (!Number.isNaN(n)) onChange(n);
+        }}
+        className="h-9 w-20 text-center"
+      />
+      <span className="text-[10px] text-muted-foreground">{unit}</span>
+    </label>
   );
 }
 

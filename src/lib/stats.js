@@ -117,6 +117,23 @@ export function sumMonthSessions(sessions, ref = new Date()) {
   );
 }
 
+// Map of dateKey -> total study seconds, for calendar/heatmap views.
+export function getDailyTotals(sessions) {
+  const map = {};
+  (sessions || []).forEach((s) => {
+    const k = dateKey(s.timestamp);
+    map[k] = (map[k] || 0) + (s.duration || 0);
+  });
+  return map;
+}
+
+// Distinct years (desc) that have at least one session, always including now.
+export function getStudyYears(sessions) {
+  const years = new Set([new Date().getFullYear()]);
+  (sessions || []).forEach((s) => years.add(new Date(s.timestamp).getFullYear()));
+  return [...years].sort((a, b) => b - a);
+}
+
 export function getUniqueSubjects(sessions) {
   const seen = [];
   sessions.forEach((s) => {
