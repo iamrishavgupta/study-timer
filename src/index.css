@@ -7,6 +7,9 @@
 :root {
   --radius: 0.75rem;
 
+  /* Daily background photo (set from JS, cycles through /bg/1..7.jpg) */
+  --bg-image: url('/bg/1.jpg');
+
   /* Rich, warm, appealing cream background system */
   --background: oklch(0.978 0.012 85); /* Warm Alabaster Cream (#faf7f2) */
   --foreground: oklch(0.24 0.02 50);   /* Rich Warm Espresso (#2c251e) */
@@ -139,11 +142,33 @@
 
   body {
     background-color: var(--background);
+    /* Full-bleed background photo with a theme-tinted scrim on top so the
+       frosted-glass panels and text stay legible. */
+    background-image:
+      linear-gradient(
+        color-mix(in srgb, var(--background) 74%, transparent),
+        color-mix(in srgb, var(--background) 74%, transparent)
+      ),
+      var(--bg-image);
+    background-size: cover;
+    background-position: center center;
+    background-attachment: fixed;
+    background-repeat: no-repeat;
     color: var(--foreground);
     margin: 0;
     font-family: var(--font-sans);
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark body {
+    /* Darker photo works with light text, so let more of it show through. */
+    background-image:
+      linear-gradient(
+        color-mix(in srgb, var(--background) 45%, transparent),
+        color-mix(in srgb, var(--background) 45%, transparent)
+      ),
+      var(--bg-image);
   }
 }
 

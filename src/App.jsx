@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, onSnapshot, deleteDoc } from 'firebase/firestore';
 import {
   Play,
   Pause,
@@ -21,6 +21,11 @@ import {
   ChevronDown,
   Pencil,
   X,
+  Search,
+  Download,
+  Upload,
+  FileText,
+  Trash2 as TrashIcon,
 } from 'lucide-react';
 
 import { db } from './firebase';
@@ -55,6 +60,7 @@ import {
   sumTodaySessions,
   sumWeekSessions,
   sumMonthSessions,
+  sumAllSessions,
 } from '@/lib/stats';
 
 const GOAL_PRESETS = [1, 2, 4, 6, 8, 12];
@@ -71,8 +77,63 @@ const DEFAULT_POMODORO = { work: 25, shortBreak: 5, longBreak: 15, longBreakEver
 
 const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
 
+const escapeHtml = (str) =>
+  String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+// Advance Pomodoro phase state by `delta` seconds. Pure (no side effects) so it
+// can be used to catch the timer up after a reload/crash.
+function advancePomodoro({ pomodoroTime, isBreak, isLongBreak, pomodoroCount }, delta, cfg, loop) {
+  const workSecs = cfg.work * 60;
+  const shortSecs = cfg.shortBreak * 60;
+  const longSecs = cfg.longBreak * 60;
+  const every = Math.max(1, cfg.longBreakEvery);
+
+  let pTime = pomodoroTime;
+  let breakState = isBreak;
+  let longState = isLongBreak;
+  let count = pomodoroCount;
+  let remaining = Math.max(0, delta);
+  let running = true;
+
+  while (remaining > 0) {
+    if (remaining < pTime) {
+      pTime -= remaining;
+      remaining = 0;
+    } else {
+      remaining -= pTime;
+      if (!breakState) {
+        count += 1;
+        if (loop) {
+          breakState = true;
+          longState = count % every === 0;
+          pTime = longState ? longSecs : shortSecs;
+        } else {
+          pTime = 0;
+          running = false;
+          break;
+        }
+      } else {
+        breakState = false;
+        longState = false;
+        if (loop) {
+          pTime = workSecs;
+        } else {
+          pTime = 0;
+          running = false;
+          break;
+        }
+      }
+    }
+  }
+  return { pomodoroTime: pTime, isBreak: breakState, isLongBreak: longState, pomodoroCount: count, running };
+}
+
 function App() {
-  const { user, loading: authLoading, logout } = useAuth();
+  const { user, loading: authLoading, logout, deleteAccount } = useAuth();
   const [dataLoaded, setDataLoaded] = useState(false);
 
   const [time, setTime] = useState(0);
@@ -80,10 +141,12 @@ function App() {
   const [isPomodoroMode, setIsPomodoroMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [sessions, setSessions] = useState([]);
-  const [todayTime, setTodayTime] = useState(0);
-  const [weekTime, setWeekTime] = useState(0);
-  const [monthTime, setMonthTime] = useState(0);
-  const [totalTime, setTotalTime] = useState(0);
+  // One-time carry-over of lifetime study time that predates session tracking,
+  // so migrating to session-derived stats never lowers a user's total.
+  const [baselineTotal, setBaselineTotal] = useState(0);
+  // Forces a re-render on a timer so derived period stats (today/week/month)
+  // stay current and roll over even while the app sits idle.
+  const [clockTick, setClockTick] = useState(0);
   const [sessionName, setSessionName] = useState('');
   const [sessionSubject, setSessionSubject] = useState('');
   const [showNameInput, setShowNameInput] = useState(false);
@@ -92,6 +155,9 @@ function App() {
   const [editSubject, setEditSubject] = useState('');
   const [sessionsCollapsed, setSessionsCollapsed] = useState(false);
   const [showAllSessions, setShowAllSessions] = useState(false);
+  const [sessionQuery, setSessionQuery] = useState('');
+  const [sessionSubjectFilter, setSessionSubjectFilter] = useState('all');
+  const [sessionSort, setSessionSort] = useState('newest');
   const [dailyGoal, setDailyGoal] = useState(4 * 3600);
   const [showGoalSettings, setShowGoalSettings] = useState(false);
   const [weeklyGoal, setWeeklyGoal] = useState(20 * 3600);
@@ -108,9 +174,7 @@ function App() {
 
   const lastTickRef = useRef(null);
   const intervalRef = useRef(null);
-  // Tracks the period keys currently shown, so we can roll the counters over
-  // live (e.g. across midnight) while the tab stays open.
-  const periodRef = useRef({ date: null, week: null, month: null });
+  const importInputRef = useRef(null);
   const audioRef = useRef(new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSwFJHfH8N2QQAoUXrTp66hVFApGn+DyvmwhBSyBzvLYiTcIGWi77eefTRAMUKfj8LZjHAY4ktfyzHksBSR3x/DdkEAKFF606+uoVRQKRp/g8r5sIQUsgc7y2Ik3CBlou+3nn00QDFA='));
 
   // Load this user's data from Firestore whenever they log in
@@ -125,9 +189,6 @@ function App() {
 
     (async () => {
       const now = new Date();
-      const todayKey = dateKey(now);
-      const weekKey = getWeekKey(now);
-      const monthK = monthKey(now);
       try {
         const snap = await getDoc(doc(db, 'users', user.uid));
         if (cancelled) return;
@@ -136,6 +197,19 @@ function App() {
           const d = snap.data();
           const loadedSessions = Array.isArray(d.sessions) ? d.sessions : [];
           setSessions(loadedSessions);
+
+          // Preserve lifetime total across the move to session-derived stats.
+          // Use the stored baseline if migration already ran; otherwise derive
+          // it once from the old totalTime counter (anything it counted beyond
+          // saved sessions is carried over).
+          if (typeof d.baselineTotal === 'number') {
+            setBaselineTotal(d.baselineTotal);
+          } else if (typeof d.totalTime === 'number') {
+            setBaselineTotal(Math.max(0, d.totalTime - sumAllSessions(loadedSessions)));
+          } else {
+            setBaselineTotal(0);
+          }
+
           setPomodoroLoop(d.pomodoroLoop ?? true);
           setPomodoroConfig({ ...DEFAULT_POMODORO, ...(d.pomodoroConfig || {}) });
           setDailyGoal(d.dailyGoal || 4 * 3600);
@@ -144,51 +218,65 @@ function App() {
           // Resume the stopwatch where it left off. If it was running at the
           // last save, credit the real time that elapsed while the tab was
           // closed — unless the gap is implausibly large (likely left running
-          // by accident), in which case resume paused at the last value.
+          // by accident), in which case resume paused at the last value. This
+          // unsaved elapsed time is added on top of the session-derived stats.
           const savedElapsed = d.timerElapsed || 0;
-          let resumeElapsed = savedElapsed;
+          let gap = 0;
           let resumeRunning = false;
-          let offline = 0;
           if (d.timerRunning && d.timerUpdatedAt) {
-            const gap = Math.max(0, Math.floor((now.getTime() - d.timerUpdatedAt) / 1000));
-            if (gap <= RESUME_MAX_SECONDS) {
-              offline = gap;
-              resumeElapsed = savedElapsed + gap;
+            const g = Math.max(0, Math.floor((now.getTime() - d.timerUpdatedAt) / 1000));
+            if (g <= RESUME_MAX_SECONDS) {
+              gap = g;
               resumeRunning = true;
             }
           }
-          setTime(resumeElapsed);
-          setIsRunning(resumeRunning);
+          setTime(savedElapsed + gap);
 
-          // If the stored period still matches, keep the live counter (it may
-          // include time tracked without saving a session). Otherwise the
-          // period has rolled over, so re-seed it from this period's saved
-          // sessions rather than blindly zeroing it. Add the offline gap so
-          // the counters stay in sync with the resumed stopwatch.
-          const baseToday =
-            d.lastDate === todayKey ? d.todayTime || 0 : sumTodaySessions(loadedSessions, now);
-          const baseWeek =
-            d.lastWeek === weekKey ? d.weekTime || 0 : sumWeekSessions(loadedSessions, now);
-          const baseMonth =
-            d.lastMonth === monthK ? d.monthTime || 0 : sumMonthSessions(loadedSessions, now);
+          // Restore the Pomodoro phase, advancing it across the offline gap so
+          // it lands in the correct focus/break block after a reload.
+          const wasPomodoro = !!d.isPomodoroMode;
+          const cfg = { ...DEFAULT_POMODORO, ...(d.pomodoroConfig || {}) };
+          let pTime = typeof d.pomodoroTime === 'number' ? d.pomodoroTime : cfg.work * 60;
+          let breakState = !!d.isBreak;
+          let longState = !!d.isLongBreak;
+          let count = typeof d.pomodoroCount === 'number' ? d.pomodoroCount : 0;
+          let finalRunning = resumeRunning;
 
-          setTodayTime(baseToday + offline);
-          setWeekTime(baseWeek + offline);
-          setMonthTime(baseMonth + offline);
-          setTotalTime((d.totalTime || 0) + offline);
-          periodRef.current = { date: todayKey, week: weekKey, month: monthK };
+          if (wasPomodoro && resumeRunning && gap > 0) {
+            const adv = advancePomodoro(
+              { pomodoroTime: pTime, isBreak: breakState, isLongBreak: longState, pomodoroCount: count },
+              gap,
+              cfg,
+              d.pomodoroLoop ?? true
+            );
+            pTime = adv.pomodoroTime;
+            breakState = adv.isBreak;
+            longState = adv.isLongBreak;
+            count = adv.pomodoroCount;
+            finalRunning = adv.running;
+          }
+
+          setIsPomodoroMode(wasPomodoro);
+          setPomodoroTime(pTime);
+          setIsBreak(breakState);
+          setIsLongBreak(longState);
+          setPomodoroCount(count);
+          pomodoroCountRef.current = count;
+          setIsRunning(finalRunning);
         } else {
           setTime(0);
           setSessions([]);
-          setTotalTime(0);
-          setWeekTime(0);
-          setTodayTime(0);
-          setMonthTime(0);
+          setBaselineTotal(0);
           setPomodoroLoop(true);
           setPomodoroConfig(DEFAULT_POMODORO);
           setDailyGoal(4 * 3600);
           setWeeklyGoal(20 * 3600);
-          periodRef.current = { date: todayKey, week: weekKey, month: monthK };
+          setIsPomodoroMode(false);
+          setPomodoroTime(DEFAULT_POMODORO.work * 60);
+          setIsBreak(false);
+          setIsLongBreak(false);
+          setPomodoroCount(0);
+          pomodoroCountRef.current = 0;
         }
       } catch (err) {
         console.error('Failed to load data from Firestore:', err);
@@ -202,37 +290,39 @@ function App() {
     };
   }, [user]);
 
-  // Always-current snapshot of state so saveData never reads stale values
+  // Always-current snapshot of state so the persisters never read stale values
   const stateRef = useRef({});
-  stateRef.current = { time, todayTime, weekTime, monthTime, totalTime, sessions, pomodoroLoop, pomodoroConfig, dailyGoal, weeklyGoal, isRunning };
+  stateRef.current = {
+    time,
+    sessions,
+    baselineTotal,
+    pomodoroLoop,
+    pomodoroConfig,
+    dailyGoal,
+    weeklyGoal,
+    isRunning,
+    isPomodoroMode,
+    pomodoroTime,
+    isBreak,
+    isLongBreak,
+    pomodoroCount,
+  };
 
-  const saveData = useCallback(async () => {
+  // Shared data (source of truth) — written only on real user changes, so a
+  // frequent timer autosave can never clobber sessions edited on another tab.
+  const persistShared = useCallback(async () => {
     if (!user || !dataLoaded) return;
     const s = stateRef.current;
-    const now = new Date();
-    const todayKey = dateKey(now);
-    const weekKey = getWeekKey(now);
-    const monthK = monthKey(now);
     try {
       await setDoc(
         doc(db, 'users', user.uid),
         {
-          totalTime: s.totalTime,
-          todayTime: s.todayTime,
-          weekTime: s.weekTime,
-          monthTime: s.monthTime,
           sessions: s.sessions,
+          baselineTotal: s.baselineTotal,
           pomodoroLoop: s.pomodoroLoop,
           pomodoroConfig: s.pomodoroConfig,
           dailyGoal: s.dailyGoal,
           weeklyGoal: s.weeklyGoal,
-          lastDate: todayKey,
-          lastWeek: weekKey,
-          lastMonth: monthK,
-          // Persist the live stopwatch so it can resume after reload/crash.
-          timerElapsed: s.time,
-          timerRunning: s.isRunning,
-          timerUpdatedAt: now.getTime(),
         },
         { merge: true }
       );
@@ -241,88 +331,126 @@ function App() {
     }
   }, [user, dataLoaded]);
 
-  useEffect(() => {
-    if (!isRunning || !dataLoaded) return;
-    const id = setInterval(saveData, 15000);
-    return () => clearInterval(id);
-  }, [isRunning, dataLoaded, saveData]);
+  // Per-tab timer/phase — written frequently while running. Disjoint fields,
+  // so it never touches the shared sessions/settings.
+  const persistTimer = useCallback(async () => {
+    if (!user || !dataLoaded) return;
+    const s = stateRef.current;
+    try {
+      await setDoc(
+        doc(db, 'users', user.uid),
+        {
+          timerElapsed: s.time,
+          timerRunning: s.isRunning,
+          timerUpdatedAt: Date.now(),
+          isPomodoroMode: s.isPomodoroMode,
+          pomodoroTime: s.pomodoroTime,
+          isBreak: s.isBreak,
+          isLongBreak: s.isLongBreak,
+          pomodoroCount: s.pomodoroCount,
+        },
+        { merge: true }
+      );
+    } catch (err) {
+      console.error('Failed to save timer to Firestore:', err);
+    }
+  }, [user, dataLoaded]);
 
   useEffect(() => {
-    if (dataLoaded && !isRunning) saveData();
+    if (!isRunning || !dataLoaded) return;
+    const id = setInterval(persistTimer, 15000);
+    return () => clearInterval(id);
+  }, [isRunning, dataLoaded, persistTimer]);
+
+  useEffect(() => {
+    if (dataLoaded && !isRunning) persistTimer();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isRunning]);
 
   useEffect(() => {
-    if (dataLoaded) saveData();
+    if (dataLoaded) persistShared();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sessions]);
 
   useEffect(() => {
-    if (dataLoaded) saveData();
+    if (dataLoaded) persistShared();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dailyGoal, weeklyGoal]);
 
+  // Persist the migrated baseline once it's computed on load.
   useEffect(() => {
-    if (dataLoaded) saveData();
+    if (dataLoaded) persistShared();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [baselineTotal]);
+
+  useEffect(() => {
+    if (dataLoaded) persistShared();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pomodoroConfig, pomodoroLoop]);
 
   useEffect(() => {
-    const handler = () => saveData();
+    const handler = () => persistTimer();
     window.addEventListener('beforeunload', handler);
     return () => window.removeEventListener('beforeunload', handler);
-  }, [saveData]);
+  }, [persistTimer]);
 
-  // Roll the period counters over live when the calendar day/week/month
-  // changes while the tab stays open. The stopwatch value and running state
-  // are left untouched, so a paused timer resumes exactly where it was.
+  // Live reconciliation from other tabs/devices. Only the shared source-of-truth
+  // fields are pulled in (per-field, so we don't clobber local unsaved edits or
+  // the local timer). Confirmed remote changes update this tab in near-real-time.
   useEffect(() => {
     if (!user || !dataLoaded) return;
+    const unsub = onSnapshot(doc(db, 'users', user.uid), (snap) => {
+      if (snap.metadata.hasPendingWrites) return; // ignore our own in-flight writes
+      const d = snap.data();
+      if (!d) return;
+      const cur = stateRef.current;
 
-    const check = () => {
-      const now = new Date();
-      const tKey = dateKey(now);
-      const wKey = getWeekKey(now);
-      const mKey = monthKey(now);
-      const p = periodRef.current;
+      if (Array.isArray(d.sessions) && JSON.stringify(d.sessions) !== JSON.stringify(cur.sessions)) {
+        setSessions(d.sessions);
+      }
+      if (typeof d.baselineTotal === 'number' && d.baselineTotal !== cur.baselineTotal) {
+        setBaselineTotal(d.baselineTotal);
+      }
+      if (typeof d.dailyGoal === 'number' && d.dailyGoal !== cur.dailyGoal) {
+        setDailyGoal(d.dailyGoal);
+      }
+      if (typeof d.weeklyGoal === 'number' && d.weeklyGoal !== cur.weeklyGoal) {
+        setWeeklyGoal(d.weeklyGoal);
+      }
+      if (typeof d.pomodoroLoop === 'boolean' && d.pomodoroLoop !== cur.pomodoroLoop) {
+        setPomodoroLoop(d.pomodoroLoop);
+      }
+      const remoteCfg = { ...DEFAULT_POMODORO, ...(d.pomodoroConfig || {}) };
+      if (JSON.stringify(remoteCfg) !== JSON.stringify(cur.pomodoroConfig)) {
+        setPomodoroConfig(remoteCfg);
+      }
+    });
+    return () => unsub();
+  }, [user, dataLoaded]);
 
-      if (p.date && tKey !== p.date) {
-        setTodayTime(0);
-        p.date = tKey;
-      }
-      if (p.week && wKey !== p.week) {
-        setWeekTime(0);
-        p.week = wKey;
-      }
-      if (p.month && mKey !== p.month) {
-        setMonthTime(0);
-        p.month = mKey;
-      }
-    };
-
-    const id = setInterval(check, 30000);
+  // Tick the clock every 30s (and on focus/visibility) so derived period
+  // stats recompute and roll over at midnight even while the app sits idle.
+  useEffect(() => {
+    if (!user) return;
+    const bump = () => setClockTick((t) => t + 1);
+    const id = setInterval(bump, 30000);
     const onVisible = () => {
-      if (document.visibilityState === 'visible' || document.hasFocus()) check();
+      if (document.visibilityState === 'visible' || document.hasFocus()) bump();
     };
     document.addEventListener('visibilitychange', onVisible);
     window.addEventListener('focus', onVisible);
-
     return () => {
       clearInterval(id);
       document.removeEventListener('visibilitychange', onVisible);
       window.removeEventListener('focus', onVisible);
     };
-  }, [user, dataLoaded]);
+  }, [user]);
 
   const processDelta = useCallback(
     (deltaSecs) => {
       if (deltaSecs <= 0) return;
 
       setTime((prev) => prev + deltaSecs);
-      setTodayTime((prev) => prev + deltaSecs);
-      setWeekTime((prev) => prev + deltaSecs);
-      setMonthTime((prev) => prev + deltaSecs);
-      setTotalTime((prev) => prev + deltaSecs);
 
       if (isPomodoroMode) {
         const workSecs = pomodoroConfig.work * 60;
@@ -448,34 +576,227 @@ function App() {
     setPomodoroCount(0);
     pomodoroCountRef.current = 0;
     // Persist the cleared timer so a reload doesn't resume a stale value.
-    setTimeout(() => saveData(), 0);
+    setTimeout(() => persistTimer(), 0);
   };
 
+  // Stats are derived from sessions, so "resetting" a period means removing
+  // that period's saved sessions. These are destructive and confirmed.
   const handleResetToday = () => {
-    if (window.confirm("Are you sure you want to reset today's stats?")) {
-      setTodayTime(0);
+    const key = dateKey(new Date());
+    const affected = sessions.filter((s) => dateKey(s.timestamp) === key).length;
+    if (affected === 0) return;
+    if (
+      window.confirm(
+        `Delete today's ${affected} saved session(s)? This clears today's stats and can't be undone.`
+      )
+    ) {
+      setSessions(sessions.filter((s) => dateKey(s.timestamp) !== key));
     }
   };
 
   const handleResetWeek = () => {
-    if (window.confirm("Are you sure you want to reset this week's stats?")) {
-      setWeekTime(0);
+    const key = getWeekKey(new Date());
+    const affected = sessions.filter((s) => getWeekKey(s.timestamp) === key).length;
+    if (affected === 0) return;
+    if (
+      window.confirm(
+        `Delete this week's ${affected} saved session(s)? This clears this week's stats and can't be undone.`
+      )
+    ) {
+      setSessions(sessions.filter((s) => getWeekKey(s.timestamp) !== key));
     }
   };
 
   const handleResetMonth = () => {
-    if (window.confirm("Are you sure you want to reset this month's stats?")) {
-      setMonthTime(0);
+    const key = monthKey(new Date());
+    const affected = sessions.filter((s) => monthKey(s.timestamp) === key).length;
+    if (affected === 0) return;
+    if (
+      window.confirm(
+        `Delete this month's ${affected} saved session(s)? This clears this month's stats and can't be undone.`
+      )
+    ) {
+      setSessions(sessions.filter((s) => monthKey(s.timestamp) !== key));
     }
   };
 
   const handleResetTotal = () => {
+    if (sessions.length === 0 && baselineTotal === 0) return;
     if (
       window.confirm(
-        "⚠️ WARNING: Are you sure you want to reset your TOTAL lifetime study time? This action cannot be undone."
+        `⚠️ WARNING: Delete ALL ${sessions.length} saved session(s) and reset your lifetime total? This wipes your entire study history and cannot be undone.`
       )
     ) {
-      setTotalTime(0);
+      setSessions([]);
+      setBaselineTotal(0);
+    }
+  };
+
+  // --- Backup / restore / account ---
+
+  const handleExportJSON = () => {
+    const data = {
+      app: 'study-stopwatch',
+      version: 1,
+      exportedAt: new Date().toISOString(),
+      email: user?.email ?? null,
+      sessions,
+      baselineTotal,
+      dailyGoal,
+      weeklyGoal,
+      pomodoroLoop,
+      pomodoroConfig,
+    };
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `study-stopwatch-backup-${dateKey(new Date())}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ''; // allow re-importing the same file later
+    if (!file) return;
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const data = JSON.parse(reader.result);
+        const incoming = Array.isArray(data?.sessions) ? data.sessions : null;
+        if (!incoming) throw new Error('no sessions');
+
+        // Keep only well-formed sessions.
+        const valid = incoming.filter(
+          (s) => s && s.id != null && s.timestamp && typeof s.duration === 'number'
+        );
+        if (
+          !window.confirm(
+            `Import ${valid.length} session(s)? They'll be merged with your existing history (duplicates by id are skipped).`
+          )
+        ) {
+          return;
+        }
+
+        // Merge by id so re-importing doesn't duplicate.
+        const byId = new Map(sessions.map((s) => [s.id, s]));
+        valid.forEach((s) => {
+          if (!byId.has(s.id)) {
+            byId.set(s.id, {
+              id: s.id,
+              name: s.name || 'Study Session',
+              subject: (s.subject || '').trim(),
+              duration: s.duration || 0,
+              timestamp: s.timestamp,
+            });
+          }
+        });
+        const merged = [...byId.values()].sort(
+          (a, b) => new Date(b.timestamp) - new Date(a.timestamp)
+        );
+        setSessions(merged);
+
+        if (typeof data.dailyGoal === 'number') setDailyGoal(data.dailyGoal);
+        if (typeof data.weeklyGoal === 'number') setWeeklyGoal(data.weeklyGoal);
+        if (typeof data.pomodoroLoop === 'boolean') setPomodoroLoop(data.pomodoroLoop);
+        if (data.pomodoroConfig)
+          setPomodoroConfig({ ...DEFAULT_POMODORO, ...data.pomodoroConfig });
+        if (typeof data.baselineTotal === 'number')
+          setBaselineTotal((prev) => Math.max(prev, data.baselineTotal));
+
+        alert(`Imported ${valid.length} session(s).`);
+      } catch {
+        alert('Could not import: the file is not a valid Study Stopwatch backup.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleExportPDF = () => {
+    const win = window.open('', '_blank');
+    if (!win) {
+      alert('Please allow pop-ups to export a PDF report.');
+      return;
+    }
+    const now = new Date();
+    const ordered = [...sessions].sort(
+      (a, b) => new Date(b.timestamp) - new Date(a.timestamp)
+    );
+    const rows = ordered
+      .map(
+        (s) =>
+          `<tr><td>${escapeHtml(s.name)}</td><td>${escapeHtml(
+            s.subject || '—'
+          )}</td><td class="num">${escapeHtml(formatDuration(s.duration || 0))}</td><td>${escapeHtml(
+            new Date(s.timestamp).toLocaleString()
+          )}</td></tr>`
+      )
+      .join('');
+
+    const summary = [
+      ['Today', formatDuration(sumTodaySessions(sessions, now))],
+      ['This week', formatDuration(sumWeekSessions(sessions, now))],
+      ['This month', formatDuration(sumMonthSessions(sessions, now))],
+      ['Total', formatDuration(sumAllSessions(sessions) + baselineTotal)],
+      ['Current streak', `${getStreak(sessions)} day(s)`],
+      ['Sessions', String(sessions.length)],
+    ]
+      .map(([k, v]) => `<div class="stat"><span>${k}</span><strong>${escapeHtml(v)}</strong></div>`)
+      .join('');
+
+    win.document.write(`<!doctype html><html><head><meta charset="utf-8" />
+      <title>Study Stopwatch Report</title>
+      <style>
+        * { font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif; color: #1c1917; }
+        body { margin: 32px; }
+        h1 { margin: 0 0 4px; font-size: 22px; }
+        .muted { color: #78716c; font-size: 12px; margin-bottom: 20px; }
+        .stats { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 24px; }
+        .stat { border: 1px solid #e7e5e4; border-radius: 10px; padding: 10px 14px; min-width: 120px; }
+        .stat span { display: block; font-size: 11px; color: #78716c; }
+        .stat strong { font-size: 18px; }
+        table { width: 100%; border-collapse: collapse; font-size: 12px; }
+        th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid #eee; }
+        th { background: #faf7f2; border-bottom: 2px solid #e7e5e4; }
+        td.num { font-variant-numeric: tabular-nums; }
+        @media print { body { margin: 12mm; } }
+      </style></head><body>
+      <h1>Study Stopwatch Report</h1>
+      <div class="muted">${escapeHtml(user?.email || '')} · generated ${escapeHtml(
+      now.toLocaleString()
+    )}</div>
+      <div class="stats">${summary}</div>
+      <table><thead><tr><th>Session</th><th>Subject</th><th>Duration</th><th>When</th></tr></thead>
+      <tbody>${rows || '<tr><td colspan="4" style="color:#78716c">No sessions yet.</td></tr>'}</tbody></table>
+      <script>window.onload = function(){ window.focus(); window.print(); };</script>
+      </body></html>`);
+    win.document.close();
+  };
+
+  const handleDeleteAccount = async () => {
+    if (
+      !window.confirm(
+        '⚠️ Permanently delete your account and ALL study data? This cannot be undone.'
+      )
+    ) {
+      return;
+    }
+    if (window.prompt('Type DELETE to confirm.') !== 'DELETE') return;
+
+    try {
+      await deleteDoc(doc(db, 'users', user.uid));
+      await deleteAccount();
+      // onAuthStateChanged will drop us back to the login screen.
+    } catch (err) {
+      if (err.code === 'auth/requires-recent-login') {
+        alert(
+          'For security, please log out and log back in, then delete your account again. (Your study data has been removed.)'
+        );
+      } else {
+        alert('Could not delete account: ' + (err.message || err.code));
+      }
     }
   };
 
@@ -619,7 +940,45 @@ function App() {
   const streak = getStreak(sessions);
   const subjectBreakdown = getSubjectBreakdown(sessions);
   const uniqueSubjects = getUniqueSubjects(sessions);
-  const visibleSessions = showAllSessions ? sessions : sessions.slice(0, SESSIONS_PREVIEW);
+  // Search + filter + sort applied to the session history.
+  const hasUntagged = sessions.some((s) => !s.subject || !s.subject.trim());
+  const subjectFilterOptions = [...uniqueSubjects, ...(hasUntagged ? ['Untagged'] : [])];
+  const sessionSorters = {
+    newest: (a, b) => new Date(b.timestamp) - new Date(a.timestamp),
+    oldest: (a, b) => new Date(a.timestamp) - new Date(b.timestamp),
+    longest: (a, b) => (b.duration || 0) - (a.duration || 0),
+    shortest: (a, b) => (a.duration || 0) - (b.duration || 0),
+    name: (a, b) => (a.name || '').localeCompare(b.name || ''),
+  };
+  const query = sessionQuery.trim().toLowerCase();
+  const filteredSessions = sessions
+    .filter((s) => {
+      const subject = (s.subject && s.subject.trim()) || 'Untagged';
+      const matchesQuery =
+        !query ||
+        (s.name || '').toLowerCase().includes(query) ||
+        subject.toLowerCase().includes(query);
+      const matchesSubject =
+        sessionSubjectFilter === 'all' || subject === sessionSubjectFilter;
+      return matchesQuery && matchesSubject;
+    })
+    .sort(sessionSorters[sessionSort] || sessionSorters.newest);
+  const filtersActive =
+    query !== '' || sessionSubjectFilter !== 'all' || sessionSort !== 'newest';
+  const visibleSessions = showAllSessions
+    ? filteredSessions
+    : filteredSessions.slice(0, SESSIONS_PREVIEW);
+
+  // Single source of truth: period totals come from saved sessions, plus the
+  // current unsaved stopwatch time (`time`) attributed to the present moment.
+  // clockTick is referenced so these recompute on the periodic timer.
+  void clockTick;
+  const statNow = new Date();
+  const todayTime = sumTodaySessions(sessions, statNow) + time;
+  const weekTime = sumWeekSessions(sessions, statNow) + time;
+  const monthTime = sumMonthSessions(sessions, statNow) + time;
+  const totalTime = sumAllSessions(sessions) + time + baselineTotal;
+
   const goalProgress = dailyGoal > 0 ? todayTime / dailyGoal : 0;
   const goalReached = goalProgress >= 1;
   const weekProgress = weeklyGoal > 0 ? weekTime / weeklyGoal : 0;
@@ -716,11 +1075,11 @@ function App() {
   }
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden bg-background text-foreground">
-      {/* Ambient warm cream backdrop */}
+    <div className="relative min-h-screen overflow-x-hidden text-foreground">
+      {/* Ambient tint over the background photo */}
       <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-        <div className="absolute -top-48 left-1/2 size-[44rem] -translate-x-1/2 rounded-full bg-amber-200/30 blur-[130px]" />
-        <div className="absolute bottom-0 right-0 size-[32rem] rounded-full bg-rose-200/20 blur-[140px]" />
+        <div className="absolute -top-48 left-1/2 size-[44rem] -translate-x-1/2 rounded-full bg-amber-200/15 blur-[140px]" />
+        <div className="absolute bottom-0 right-0 size-[32rem] rounded-full bg-rose-200/10 blur-[150px]" />
       </div>
 
       <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
@@ -1159,7 +1518,9 @@ function App() {
               {sessions.length > 0 && (
                 <div className="ml-auto flex items-center gap-2">
                   <span className="rounded-full bg-muted px-2.5 py-0.5 text-xs font-medium text-muted-foreground">
-                    {sessions.length}
+                    {filtersActive
+                      ? `${filteredSessions.length}/${sessions.length}`
+                      : sessions.length}
                   </span>
                   <Button
                     variant="ghost"
@@ -1203,9 +1564,66 @@ function App() {
                 </p>
               </div>
             ) : (
-              <div className="flex flex-col gap-2">
-                <AnimatePresence initial={false}>
-                  {visibleSessions.map((session) => (
+              <div className="flex flex-col gap-3">
+                {/* Search / filter / sort */}
+                <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                  <div className="relative flex-1">
+                    <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
+                    <Input
+                      value={sessionQuery}
+                      onChange={(e) => setSessionQuery(e.target.value)}
+                      placeholder="Search sessions…"
+                      className="pl-9"
+                    />
+                  </div>
+                  <select
+                    value={sessionSubjectFilter}
+                    onChange={(e) => setSessionSubjectFilter(e.target.value)}
+                    className="h-10 rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    aria-label="Filter by subject"
+                  >
+                    <option value="all">All subjects</option>
+                    {subjectFilterOptions.map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    value={sessionSort}
+                    onChange={(e) => setSessionSort(e.target.value)}
+                    className="h-10 rounded-md border border-input bg-transparent px-3 text-sm outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+                    aria-label="Sort sessions"
+                  >
+                    <option value="newest">Newest first</option>
+                    <option value="oldest">Oldest first</option>
+                    <option value="longest">Longest</option>
+                    <option value="shortest">Shortest</option>
+                    <option value="name">Name (A–Z)</option>
+                  </select>
+                </div>
+
+                {filteredSessions.length === 0 ? (
+                  <div className="flex flex-col items-center gap-2 py-8 text-center">
+                    <p className="text-sm text-muted-foreground">
+                      No sessions match your search or filters.
+                    </p>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        setSessionQuery('');
+                        setSessionSubjectFilter('all');
+                        setSessionSort('newest');
+                      }}
+                    >
+                      Clear filters
+                    </Button>
+                  </div>
+                ) : (
+                  <div className="flex flex-col gap-2">
+                    <AnimatePresence initial={false}>
+                      {visibleSessions.map((session) => (
                     <motion.div
                       key={session.id}
                       layout
@@ -1305,22 +1723,26 @@ function App() {
                       )}
                     </motion.div>
                   ))}
-                </AnimatePresence>
+                    </AnimatePresence>
 
-                {sessions.length > SESSIONS_PREVIEW && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setShowAllSessions((v) => !v)}
-                    className="mt-1 self-center text-muted-foreground"
-                  >
-                    {showAllSessions ? 'Show less' : `Show all ${sessions.length}`}
-                    <ChevronDown
-                      className={`size-4 transition-transform duration-200 ${
-                        showAllSessions ? 'rotate-180' : ''
-                      }`}
-                    />
-                  </Button>
+                    {filteredSessions.length > SESSIONS_PREVIEW && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => setShowAllSessions((v) => !v)}
+                        className="mt-1 self-center text-muted-foreground"
+                      >
+                        {showAllSessions
+                          ? 'Show less'
+                          : `Show all ${filteredSessions.length}`}
+                        <ChevronDown
+                          className={`size-4 transition-transform duration-200 ${
+                            showAllSessions ? 'rotate-180' : ''
+                          }`}
+                        />
+                      </Button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
@@ -1330,9 +1752,60 @@ function App() {
           </CardContent>
         </Card>
 
+        {/* Backup & account */}
+        <Card className="mt-6">
+          <CardContent className="flex flex-col gap-4">
+            <div className="flex items-center gap-2">
+              <SparklesLogo className="size-5" />
+              <h2 className="text-lg font-semibold">Backup &amp; Account</h2>
+            </div>
+            <p className="text-sm text-muted-foreground">
+              Export your data for safekeeping, restore it from a backup, or save a
+              printable report. Your sessions are the source of truth for every stat.
+            </p>
+
+            <div className="flex flex-wrap gap-2">
+              <Button variant="outline" size="sm" onClick={handleExportJSON}>
+                <Download className="size-4" /> Export data (JSON)
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => importInputRef.current?.click()}
+              >
+                <Upload className="size-4" /> Import data
+              </Button>
+              <Button variant="outline" size="sm" onClick={handleExportPDF}>
+                <FileText className="size-4" /> Export report (PDF)
+              </Button>
+              <input
+                ref={importInputRef}
+                type="file"
+                accept="application/json,.json"
+                onChange={handleImportFile}
+                className="hidden"
+              />
+            </div>
+
+            <div className="mt-1 border-t pt-4">
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={handleDeleteAccount}
+                className="gap-2"
+              >
+                <TrashIcon className="size-4" /> Delete account
+              </Button>
+              <p className="mt-2 text-xs text-muted-foreground">
+                Permanently removes your account and all study data. This can't be undone.
+              </p>
+            </div>
+          </CardContent>
+        </Card>
+
         {/* Footer */}
         <footer className="mt-10 text-center text-sm text-muted-foreground">
-          Made with <span className="text-destructive">❤</span> by Rishav
+          Designed and Developed by Rishav &middot; &copy; Copyright 2026
         </footer>
       </div>
     </div>

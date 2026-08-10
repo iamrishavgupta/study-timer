@@ -6,6 +6,7 @@ import {
   onAuthStateChanged,
   GoogleAuthProvider,
   signInWithPopup,
+  deleteUser,
 } from 'firebase/auth';
 import { auth } from './firebase';
 
@@ -40,7 +41,9 @@ export function AuthProvider({ children }) {
 
   const logout = () => signOut(auth);
 
-  const value = { user, loading, signup, login, loginWithGoogle, logout };
+  const deleteAccount = () => deleteUser(auth.currentUser);
+
+  const value = { user, loading, signup, login, loginWithGoogle, logout, deleteAccount };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

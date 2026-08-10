@@ -45,6 +45,21 @@ export function ThemeProvider({
     applyTheme(r);
   }, [theme]);
 
+  // Cycle the background photo daily: /bg/1.jpg … /bg/7.jpg, repeating weekly.
+  useEffect(() => {
+    const applyDailyBackground = () => {
+      const d = new Date();
+      const startOfDay = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      const dayEpoch = Math.floor(startOfDay.getTime() / 86400000);
+      const img = (((dayEpoch % 7) + 7) % 7) + 1; // 1..7
+      document.documentElement.style.setProperty('--bg-image', `url('/bg/${img}.jpg')`);
+    };
+    applyDailyBackground();
+    // Re-check periodically so it swaps at midnight without a reload.
+    const id = setInterval(applyDailyBackground, 60000);
+    return () => clearInterval(id);
+  }, []);
+
   // Follow the OS setting live while the user is in "system" mode.
   useEffect(() => {
     if (theme !== "system") return;

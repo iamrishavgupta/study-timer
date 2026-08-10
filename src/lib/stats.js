@@ -108,6 +108,11 @@ export function sumWeekSessions(sessions, ref = new Date()) {
   );
 }
 
+// Total saved-session seconds across all time.
+export function sumAllSessions(sessions) {
+  return (sessions || []).reduce((sum, s) => sum + (s.duration || 0), 0);
+}
+
 // Total saved-session seconds that fall in the current month.
 export function sumMonthSessions(sessions, ref = new Date()) {
   const key = monthKey(ref);
