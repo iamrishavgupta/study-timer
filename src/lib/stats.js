@@ -1,7 +1,74 @@
 // Shared formatting + analytics helpers derived from saved sessions.
 
+const MAX_SPLIT_DAYS = 36600;
+
+function validDate(value) {
+  if (value == null || value === '') return null;
+  try {
+    const resolved = value && typeof value.toDate === 'function' ? value.toDate() : value;
+    const date = new Date(resolved);
+    return Number.isNaN(date.getTime()) ? null : date;
+  } catch {
+    return null;
+  }
+}
+
+function validDuration(value) {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+function sessionList(sessions) {
+  return Array.isArray(sessions) ? sessions : [];
+}
+
+// Visits each local calendar day touched by a session exactly once. A valid
+// interval receives the saved duration proportionally; legacy data remains on
+// its completion (timestamp) date.
+function forEachSessionDay(sessions, visit) {
+  sessionList(sessions).forEach((session) => {
+    if (!session || typeof session !== 'object') return;
+
+    const duration = validDuration(session.duration);
+    const start = validDate(session.startedAt);
+    const end = validDate(session.endedAt);
+
+    if (start && end && end > start) {
+      const elapsed = end.getTime() - start.getTime();
+      const estimatedDays = Math.ceil(elapsed / 86400000) + 2;
+
+      // Prevent corrupt, extreme intervals from blocking analytics rendering.
+      if (estimatedDays <= MAX_SPLIT_DAYS) {
+        let cursor = new Date(start);
+        let allocated = 0;
+
+        while (cursor < end) {
+          const nextMidnight = new Date(
+            cursor.getFullYear(),
+            cursor.getMonth(),
+            cursor.getDate() + 1
+          );
+          const segmentEnd = nextMidnight < end ? nextMidnight : end;
+          const isLast = segmentEnd.getTime() === end.getTime();
+          const seconds = isLast
+            ? Math.max(0, duration - allocated)
+            : duration * ((segmentEnd.getTime() - cursor.getTime()) / elapsed);
+
+          visit(dateKey(cursor), seconds, cursor);
+          allocated += seconds;
+          cursor = segmentEnd;
+        }
+        return;
+      }
+    }
+
+    const completed = validDate(session.timestamp);
+    if (completed) visit(dateKey(completed), duration, completed);
+  });
+}
+
 export function dateKey(value) {
-  const d = new Date(value);
+  const d = validDate(value);
+  if (!d) return '';
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(
     d.getDate()
   ).padStart(2, '0')}`;
@@ -9,7 +76,8 @@ export function dateKey(value) {
 
 // ISO-style week key: weeks start on Monday.
 export function getWeekKey(date = new Date()) {
-  const d = new Date(date);
+  const d = validDate(date);
+  if (!d) return '';
   const diff = (d.getDay() + 6) % 7; // days since Monday (Sun=6, Mon=0 … Sat=5)
   const startOfWeek = new Date(d);
   startOfWeek.setDate(d.getDate() - diff);
@@ -17,13 +85,15 @@ export function getWeekKey(date = new Date()) {
 }
 
 export function monthKey(value = new Date()) {
-  const d = new Date(value);
+  const d = validDate(value);
+  if (!d) return '';
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
 }
 
 export function formatDuration(seconds) {
-  const hrs = Math.floor(seconds / 3600);
-  const mins = Math.floor((seconds % 3600) / 60);
+  const safeSeconds = validDuration(seconds);
+  const hrs = Math.floor(safeSeconds / 3600);
+  const mins = Math.floor((safeSeconds % 3600) / 60);
   if (hrs > 0) return `${hrs}h ${mins}m`;
   return `${mins}m`;
 }
@@ -50,9 +120,8 @@ export function getWeeklyData(sessions) {
   }
 
   const byKey = Object.fromEntries(days.map((d) => [d.key, d]));
-  sessions.forEach((s) => {
-    const k = dateKey(s.timestamp);
-    if (byKey[k]) byKey[k].value += s.duration || 0;
+  forEachSessionDay(sessions, (key, seconds) => {
+    if (byKey[key]) byKey[key].value += seconds;
   });
 
   return days;
@@ -60,13 +129,12 @@ export function getWeeklyData(sessions) {
 
 // Consecutive days with at least one session, allowing today to be empty.
 export function getStreak(sessions) {
-  if (!sessions.length) return 0;
-  const set = new Set(sessions.map((s) => dateKey(s.timestamp)));
-  const cursor = new Date();
+  const set = new Set();
+  forEachSessionDay(sessions, (key) => set.add(key));
+  if (!set.size) return 0;
 
-  if (!set.has(dateKey(cursor))) {
-    cursor.setDate(cursor.getDate() - 1);
-  }
+  const cursor = new Date();
+  if (!set.has(dateKey(cursor))) cursor.setDate(cursor.getDate() - 1);
 
   let streak = 0;
   while (set.has(dateKey(cursor))) {
@@ -79,9 +147,10 @@ export function getStreak(sessions) {
 // Total study time grouped by subject, sorted by most studied.
 export function getSubjectBreakdown(sessions) {
   const map = {};
-  sessions.forEach((s) => {
-    const name = (s.subject && s.subject.trim()) || 'Untagged';
-    map[name] = (map[name] || 0) + (s.duration || 0);
+  sessionList(sessions).forEach((session) => {
+    if (!session || typeof session !== 'object') return;
+    const name = (typeof session.subject === 'string' && session.subject.trim()) || 'Untagged';
+    map[name] = (map[name] || 0) + validDuration(session.duration);
   });
 
   const total = Object.values(map).reduce((a, b) => a + b, 0);
@@ -92,42 +161,50 @@ export function getSubjectBreakdown(sessions) {
 
 // Total saved-session seconds that fall in "today" for the given reference date.
 export function sumTodaySessions(sessions, ref = new Date()) {
-  const key = dateKey(ref);
-  return (sessions || []).reduce(
-    (sum, s) => sum + (dateKey(s.timestamp) === key ? s.duration || 0 : 0),
-    0
-  );
+  const target = dateKey(ref);
+  if (!target) return 0;
+  let total = 0;
+  forEachSessionDay(sessions, (key, seconds) => {
+    if (key === target) total += seconds;
+  });
+  return total;
 }
 
 // Total saved-session seconds that fall in the current (Monday-based) week.
 export function sumWeekSessions(sessions, ref = new Date()) {
-  const key = getWeekKey(ref);
-  return (sessions || []).reduce(
-    (sum, s) => sum + (getWeekKey(s.timestamp) === key ? s.duration || 0 : 0),
-    0
-  );
+  const target = getWeekKey(ref);
+  if (!target) return 0;
+  let total = 0;
+  forEachSessionDay(sessions, (_key, seconds, day) => {
+    if (getWeekKey(day) === target) total += seconds;
+  });
+  return total;
 }
 
 // Total saved-session seconds across all time.
 export function sumAllSessions(sessions) {
-  return (sessions || []).reduce((sum, s) => sum + (s.duration || 0), 0);
+  return sessionList(sessions).reduce(
+    (sum, session) => sum + validDuration(session && session.duration),
+    0
+  );
 }
 
 // Total saved-session seconds that fall in the current month.
 export function sumMonthSessions(sessions, ref = new Date()) {
-  const key = monthKey(ref);
-  return (sessions || []).reduce(
-    (sum, s) => sum + (monthKey(s.timestamp) === key ? s.duration || 0 : 0),
-    0
-  );
+  const target = monthKey(ref);
+  if (!target) return 0;
+  let total = 0;
+  forEachSessionDay(sessions, (_key, seconds, day) => {
+    if (monthKey(day) === target) total += seconds;
+  });
+  return total;
 }
 
 // Map of dateKey -> total study seconds, for calendar/heatmap views.
 export function getDailyTotals(sessions) {
   const map = {};
-  (sessions || []).forEach((s) => {
-    const k = dateKey(s.timestamp);
-    map[k] = (map[k] || 0) + (s.duration || 0);
+  forEachSessionDay(sessions, (key, seconds) => {
+    map[key] = (map[key] || 0) + seconds;
   });
   return map;
 }
@@ -135,14 +212,14 @@ export function getDailyTotals(sessions) {
 // Distinct years (desc) that have at least one session, always including now.
 export function getStudyYears(sessions) {
   const years = new Set([new Date().getFullYear()]);
-  (sessions || []).forEach((s) => years.add(new Date(s.timestamp).getFullYear()));
+  forEachSessionDay(sessions, (_key, _seconds, day) => years.add(day.getFullYear()));
   return [...years].sort((a, b) => b - a);
 }
 
 export function getUniqueSubjects(sessions) {
   const seen = [];
-  sessions.forEach((s) => {
-    const name = s.subject && s.subject.trim();
+  sessionList(sessions).forEach((session) => {
+    const name = session && typeof session.subject === 'string' && session.subject.trim();
     if (name && !seen.includes(name)) seen.push(name);
   });
   return seen;

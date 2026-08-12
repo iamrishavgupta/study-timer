@@ -1,6 +1,13 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { doc, getDoc, setDoc, onSnapshot, deleteDoc } from 'firebase/firestore';
+import {
+  doc,
+  getDoc,
+  setDoc,
+  onSnapshot,
+  deleteDoc,
+  runTransaction,
+} from 'firebase/firestore';
 import {
   Play,
   Pause,
@@ -31,6 +38,19 @@ import {
 import { db } from './firebase';
 import { useAuth } from './AuthContext';
 import Login from './Login';
+import {
+  applySessionTransform,
+  deleteAllStoredSessions,
+  migrateLegacySessions,
+  restoreStoredSessions,
+  sessionsForExport,
+  subscribeToStoredSessions,
+} from '@/lib/sessionStore';
+import {
+  clearTimerDraft,
+  loadTimerDraft,
+  saveTimerDraft,
+} from '@/lib/timerRecovery';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
@@ -71,11 +91,66 @@ const SESSIONS_PREVIEW = 5;
 // forgot to pause and resume paused at the last known value instead of
 // crediting the whole gap.
 const RESUME_MAX_SECONDS = 8 * 3600;
+const TIMER_LEASE_MS = 45 * 1000;
+const TAB_INSTANCE_ID =
+  globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
 
 // Default Pomodoro settings (minutes, and how many work sessions before a long break)
 const DEFAULT_POMODORO = { work: 25, shortBreak: 5, longBreak: 15, longBreakEvery: 4 };
 
-const clamp = (n, min, max) => Math.min(max, Math.max(min, n));
+const clamp = (n, min, max) =>
+  Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : min;
+const isPlainObject = (value) =>
+  value !== null && typeof value === 'object' && !Array.isArray(value);
+const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(value);
+const numberInRange = (value, min, max) =>
+  isFiniteNumber(value) && value >= min && value <= max;
+const sessionIdKey = (id) => `${typeof id}:${String(id)}`;
+
+function sanitizePomodoroConfig(value) {
+  const source = isPlainObject(value) ? value : {};
+  return {
+    work: numberInRange(source.work, 1, 180) ? source.work : DEFAULT_POMODORO.work,
+    shortBreak: numberInRange(source.shortBreak, 1, 60)
+      ? source.shortBreak
+      : DEFAULT_POMODORO.shortBreak,
+    longBreak: numberInRange(source.longBreak, 1, 120)
+      ? source.longBreak
+      : DEFAULT_POMODORO.longBreak,
+    longBreakEvery: numberInRange(source.longBreakEvery, 2, 12)
+      ? Math.floor(source.longBreakEvery)
+      : DEFAULT_POMODORO.longBreakEvery,
+  };
+}
+
+function normalizeSessionForDisplay(value) {
+  if (!isPlainObject(value)) return null;
+  const validId =
+    (typeof value.id === 'string' && value.id.length > 0) ||
+    (isFiniteNumber(value.id) && Number.isSafeInteger(value.id));
+  if (!validId || !numberInRange(value.duration, 0, 10 * 365 * 24 * 3600)) return null;
+  if (value.name != null && (typeof value.name !== 'string' || value.name.length > 200)) {
+    return null;
+  }
+  if (
+    value.subject != null &&
+    (typeof value.subject !== 'string' || value.subject.length > 100)
+  ) {
+    return null;
+  }
+
+  let timestamp = value.timestamp;
+  if (timestamp && typeof timestamp.toDate === 'function') timestamp = timestamp.toDate();
+  const date = new Date(timestamp);
+  if (!timestamp || Number.isNaN(date.getTime())) return null;
+
+  return {
+    ...value,
+    name: value.name || 'Study Session',
+    subject: value.subject || '',
+    timestamp: date.toISOString(),
+  };
+}
 
 const escapeHtml = (str) =>
   String(str ?? '')
@@ -85,7 +160,7 @@ const escapeHtml = (str) =>
     .replace(/"/g, '&quot;');
 
 // Advance Pomodoro phase state by `delta` seconds. Pure (no side effects) so it
-// can be used to catch the timer up after a reload/crash.
+// can be used both by the live timer and to catch up after a reload/crash.
 function advancePomodoro({ pomodoroTime, isBreak, isLongBreak, pomodoroCount }, delta, cfg, loop) {
   const workSecs = cfg.work * 60;
   const shortSecs = cfg.shortBreak * 60;
@@ -97,50 +172,90 @@ function advancePomodoro({ pomodoroTime, isBreak, isLongBreak, pomodoroCount }, 
   let longState = isLongBreak;
   let count = pomodoroCount;
   let remaining = Math.max(0, delta);
+  let focusSecondsConsumed = 0;
   let running = true;
+  let phaseChanged = false;
+
+  if (!Number.isFinite(pTime) || pTime <= 0) {
+    return {
+      pomodoroTime: 0,
+      isBreak: breakState,
+      isLongBreak: longState,
+      pomodoroCount: count,
+      focusSecondsConsumed,
+      phaseChanged,
+      running: false,
+    };
+  }
 
   while (remaining > 0) {
-    if (remaining < pTime) {
-      pTime -= remaining;
-      remaining = 0;
-    } else {
-      remaining -= pTime;
-      if (!breakState) {
-        count += 1;
-        if (loop) {
-          breakState = true;
-          longState = count % every === 0;
-          pTime = longState ? longSecs : shortSecs;
-        } else {
-          pTime = 0;
-          running = false;
-          break;
-        }
+    const consumed = Math.min(remaining, pTime);
+    if (!breakState) focusSecondsConsumed += consumed;
+    remaining -= consumed;
+    pTime -= consumed;
+
+    if (pTime > 0) break;
+    phaseChanged = true;
+
+    if (!breakState) {
+      count += 1;
+      if (loop) {
+        breakState = true;
+        longState = count % every === 0;
+        pTime = longState ? longSecs : shortSecs;
       } else {
-        breakState = false;
-        longState = false;
-        if (loop) {
-          pTime = workSecs;
-        } else {
-          pTime = 0;
-          running = false;
-          break;
-        }
+        running = false;
+        break;
+      }
+    } else {
+      breakState = false;
+      longState = false;
+      if (loop) {
+        pTime = workSecs;
+      } else {
+        running = false;
+        break;
       }
     }
   }
-  return { pomodoroTime: pTime, isBreak: breakState, isLongBreak: longState, pomodoroCount: count, running };
+
+  return {
+    pomodoroTime: pTime,
+    isBreak: breakState,
+    isLongBreak: longState,
+    pomodoroCount: count,
+    focusSecondsConsumed,
+    phaseChanged,
+    running,
+  };
 }
 
 function App() {
-  const { user, loading: authLoading, logout, deleteAccount } = useAuth();
+  const {
+    user,
+    loading: authLoading,
+    logout,
+    reauthenticateAccount,
+    deleteAccount,
+  } = useAuth();
   const [dataLoaded, setDataLoaded] = useState(false);
+  const [loadedUserId, setLoadedUserId] = useState(null);
+  const [dataLoadError, setDataLoadError] = useState('');
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const [syncStatus, setSyncStatus] = useState('saved');
 
   const [time, setTime] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
   const [isPomodoroMode, setIsPomodoroMode] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [sessions, setSessions] = useState([]);
+  // Keep both storage generations in memory. The legacy array is retained as
+  // rollback data and is never deleted by the client migration.
+  const rawSessionsRef = useRef([]);
+  const legacySessionsRef = useRef([]);
+  const [sessionMutationPending, setSessionMutationPending] = useState(false);
+  const sessionMutationRef = useRef(false);
+  const accountDeletionRef = useRef(false);
   // One-time carry-over of lifetime study time that predates session tracking,
   // so migrating to session-derived stats never lowers a user's total.
   const [baselineTotal, setBaselineTotal] = useState(0);
@@ -150,6 +265,8 @@ function App() {
   const [sessionName, setSessionName] = useState('');
   const [sessionSubject, setSessionSubject] = useState('');
   const [showNameInput, setShowNameInput] = useState(false);
+  const [isSavingSession, setIsSavingSession] = useState(false);
+  const saveInFlightRef = useRef(false);
   const [editingId, setEditingId] = useState(null);
   const [editName, setEditName] = useState('');
   const [editSubject, setEditSubject] = useState('');
@@ -170,22 +287,43 @@ function App() {
   const [showPomodoroSettings, setShowPomodoroSettings] = useState(false);
   const [pomodoroConfig, setPomodoroConfig] = useState(DEFAULT_POMODORO);
   const [pomodoroCount, setPomodoroCount] = useState(0);
+  const [pomodoroFocusElapsed, setPomodoroFocusElapsed] = useState(0);
   const pomodoroCountRef = useRef(0);
 
   const lastTickRef = useRef(null);
   const intervalRef = useRef(null);
+  const tabIdRef = useRef(TAB_INSTANCE_ID);
+  const ownsTimerLeaseRef = useRef(false);
+  const remoteTimerLeaseRef = useRef(null);
   const importInputRef = useRef(null);
   const audioRef = useRef(new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSwFJHfH8N2QQAoUXrTp66hVFApGn+DyvmwhBSyBzvLYiTcIGWi77eefTRAMUKfj8LZjHAY4ktfyzHksBSR3x/DdkEAKFF606+uoVRQKRp/g8r5sIQUsgc7y2Ik3CBlou+3nn00QDFA='));
+
+  const syncSessionsFromRemote = useCallback((rawSessions) => {
+    const raw = Array.isArray(rawSessions) ? rawSessions : [];
+    const displaySessions = raw.map(normalizeSessionForDisplay).filter(Boolean);
+    rawSessionsRef.current = raw;
+    setSessions(displaySessions);
+    const hiddenCount = raw.length - displaySessions.length;
+    if (hiddenCount > 0) {
+      console.warn(
+        `${hiddenCount} legacy session record(s) were preserved but hidden because they are invalid.`
+      );
+    }
+    return displaySessions;
+  }, []);
 
   // Load this user's data from Firestore whenever they log in
   useEffect(() => {
     if (!user) {
       setDataLoaded(false);
+      setLoadedUserId(null);
+      setDataLoadError('');
       return;
     }
 
     let cancelled = false;
     setDataLoaded(false);
+    setDataLoadError('');
 
     (async () => {
       const now = new Date();
@@ -195,77 +333,166 @@ function App() {
 
         if (snap.exists()) {
           const d = snap.data();
-          const loadedSessions = Array.isArray(d.sessions) ? d.sessions : [];
-          setSessions(loadedSessions);
+          const legacySessions = Array.isArray(d.sessions) ? d.sessions : [];
+          legacySessionsRef.current = legacySessions;
+          const validLegacySessions = legacySessions
+            .map(normalizeSessionForDisplay)
+            .filter(Boolean);
+          let storedSessions = [];
+          try {
+            storedSessions = await migrateLegacySessions(
+              db,
+              user.uid,
+              validLegacySessions
+            );
+          } catch (migrationError) {
+            console.error('Session migration failed; using untouched legacy data:', migrationError);
+          }
+          if (cancelled) return;
+          const sessionSource =
+            storedSessions.length > 0 || d.sessionStorageVersion >= 2
+              ? storedSessions
+              : legacySessions;
+          const displaySessions = syncSessionsFromRemote(sessionSource);
 
           // Preserve lifetime total across the move to session-derived stats.
           // Use the stored baseline if migration already ran; otherwise derive
           // it once from the old totalTime counter (anything it counted beyond
           // saved sessions is carried over).
-          if (typeof d.baselineTotal === 'number') {
+          if (numberInRange(d.baselineTotal, 0, 100 * 365 * 24 * 3600)) {
             setBaselineTotal(d.baselineTotal);
-          } else if (typeof d.totalTime === 'number') {
-            setBaselineTotal(Math.max(0, d.totalTime - sumAllSessions(loadedSessions)));
+          } else if (numberInRange(d.totalTime, 0, 100 * 365 * 24 * 3600)) {
+            setBaselineTotal(Math.max(0, d.totalTime - sumAllSessions(displaySessions)));
           } else {
             setBaselineTotal(0);
           }
 
-          setPomodoroLoop(d.pomodoroLoop ?? true);
-          setPomodoroConfig({ ...DEFAULT_POMODORO, ...(d.pomodoroConfig || {}) });
-          setDailyGoal(d.dailyGoal || 4 * 3600);
-          setWeeklyGoal(d.weeklyGoal || 20 * 3600);
+          const cfg = sanitizePomodoroConfig(d.pomodoroConfig);
+          setPomodoroLoop(typeof d.pomodoroLoop === 'boolean' ? d.pomodoroLoop : true);
+          setPomodoroConfig(cfg);
+          setDailyGoal(numberInRange(d.dailyGoal, 60, 24 * 3600) ? d.dailyGoal : 4 * 3600);
+          setWeeklyGoal(
+            numberInRange(d.weeklyGoal, 60, 7 * 24 * 3600) ? d.weeklyGoal : 20 * 3600
+          );
 
           // Resume the stopwatch where it left off. If it was running at the
           // last save, credit the real time that elapsed while the tab was
           // closed — unless the gap is implausibly large (likely left running
           // by accident), in which case resume paused at the last value. This
           // unsaved elapsed time is added on top of the session-derived stats.
-          const savedElapsed = d.timerElapsed || 0;
+          const savedElapsed = numberInRange(d.timerElapsed, 0, RESUME_MAX_SECONDS)
+            ? d.timerElapsed
+            : 0;
+          const lease = isPlainObject(d.activeTimerLease) ? d.activeTimerLease : null;
+          remoteTimerLeaseRef.current = lease;
+          const anotherTabHasLease =
+            lease &&
+            lease.tabId !== tabIdRef.current &&
+            isFiniteNumber(lease.expiresAt) &&
+            lease.expiresAt > now.getTime();
           let gap = 0;
-          let resumeRunning = false;
-          if (d.timerRunning && d.timerUpdatedAt) {
+          if (
+            !anotherTabHasLease &&
+            d.timerRunning === true &&
+            isFiniteNumber(d.timerUpdatedAt)
+          ) {
             const g = Math.max(0, Math.floor((now.getTime() - d.timerUpdatedAt) / 1000));
-            if (g <= RESUME_MAX_SECONDS) {
-              gap = g;
-              resumeRunning = true;
-            }
+            if (g <= RESUME_MAX_SECONDS) gap = g;
           }
-          setTime(savedElapsed + gap);
+          let restoredElapsed = savedElapsed + gap;
+          let resumeRunning = false;
+          ownsTimerLeaseRef.current = false;
 
           // Restore the Pomodoro phase, advancing it across the offline gap so
           // it lands in the correct focus/break block after a reload.
-          const wasPomodoro = !!d.isPomodoroMode;
-          const cfg = { ...DEFAULT_POMODORO, ...(d.pomodoroConfig || {}) };
-          let pTime = typeof d.pomodoroTime === 'number' ? d.pomodoroTime : cfg.work * 60;
-          let breakState = !!d.isBreak;
-          let longState = !!d.isLongBreak;
-          let count = typeof d.pomodoroCount === 'number' ? d.pomodoroCount : 0;
+          let wasPomodoro = d.isPomodoroMode === true;
+          const workSecs = cfg.work * 60;
+          let pTime = numberInRange(d.pomodoroTime, 0, Math.max(
+            workSecs,
+            cfg.shortBreak * 60,
+            cfg.longBreak * 60
+          ))
+            ? d.pomodoroTime
+            : workSecs;
+          let breakState = d.isBreak === true;
+          let longState = d.isLongBreak === true;
+          let count = numberInRange(d.pomodoroCount, 0, 100000)
+            ? Math.floor(d.pomodoroCount)
+            : 0;
+          let focusElapsed = numberInRange(
+            d.pomodoroFocusElapsed,
+            0,
+            10 * 365 * 24 * 3600
+          )
+            ? d.pomodoroFocusElapsed
+            : count * workSecs + (!breakState ? Math.max(0, workSecs - pTime) : 0);
           let finalRunning = resumeRunning;
 
-          if (wasPomodoro && resumeRunning && gap > 0) {
+          if (wasPomodoro && gap > 0) {
             const adv = advancePomodoro(
               { pomodoroTime: pTime, isBreak: breakState, isLongBreak: longState, pomodoroCount: count },
               gap,
               cfg,
-              d.pomodoroLoop ?? true
+              typeof d.pomodoroLoop === 'boolean' ? d.pomodoroLoop : true
             );
             pTime = adv.pomodoroTime;
             breakState = adv.isBreak;
             longState = adv.isLongBreak;
             count = adv.pomodoroCount;
-            finalRunning = adv.running;
+            focusElapsed += adv.focusSecondsConsumed;
           }
 
+          const localDraft = loadTimerDraft(user.uid);
+          if (
+            localDraft &&
+            localDraft.updatedAt > (isFiniteNumber(d.timerUpdatedAt) ? d.timerUpdatedAt : 0)
+          ) {
+            restoredElapsed = numberInRange(localDraft.time, 0, RESUME_MAX_SECONDS)
+              ? localDraft.time
+              : restoredElapsed;
+            wasPomodoro = localDraft.isPomodoroMode === true;
+            pTime = numberInRange(
+              localDraft.pomodoroTime,
+              0,
+              Math.max(workSecs, cfg.shortBreak * 60, cfg.longBreak * 60)
+            )
+              ? localDraft.pomodoroTime
+              : pTime;
+            breakState = localDraft.isBreak === true;
+            longState = localDraft.isLongBreak === true;
+            count = numberInRange(localDraft.pomodoroCount, 0, 100000)
+              ? Math.floor(localDraft.pomodoroCount)
+              : count;
+            focusElapsed = numberInRange(
+              localDraft.pomodoroFocusElapsed,
+              0,
+              10 * 365 * 24 * 3600
+            )
+              ? localDraft.pomodoroFocusElapsed
+              : focusElapsed;
+            finalRunning = false;
+          }
+
+          setTime(restoredElapsed);
           setIsPomodoroMode(wasPomodoro);
           setPomodoroTime(pTime);
           setIsBreak(breakState);
           setIsLongBreak(longState);
           setPomodoroCount(count);
+          setPomodoroFocusElapsed(focusElapsed);
           pomodoroCountRef.current = count;
           setIsRunning(finalRunning);
         } else {
           setTime(0);
-          setSessions([]);
+          legacySessionsRef.current = [];
+          try {
+            const storedSessions = await migrateLegacySessions(db, user.uid, []);
+            if (cancelled) return;
+            syncSessionsFromRemote(storedSessions);
+          } catch (migrationError) {
+            console.error('Could not initialize session storage:', migrationError);
+            syncSessionsFromRemote([]);
+          }
           setBaselineTotal(0);
           setPomodoroLoop(true);
           setPomodoroConfig(DEFAULT_POMODORO);
@@ -276,19 +503,26 @@ function App() {
           setIsBreak(false);
           setIsLongBreak(false);
           setPomodoroCount(0);
+          setPomodoroFocusElapsed(0);
           pomodoroCountRef.current = 0;
+          setIsRunning(false);
         }
+
+        setLoadedUserId(user.uid);
+        setDataLoaded(true);
       } catch (err) {
         console.error('Failed to load data from Firestore:', err);
-      } finally {
-        if (!cancelled) setDataLoaded(true);
+        if (!cancelled) {
+          setDataLoadError('Could not load your saved study data. Check your connection and try again.');
+          setDataLoaded(false);
+        }
       }
     })();
 
     return () => {
       cancelled = true;
     };
-  }, [user]);
+  }, [user, loadAttempt, syncSessionsFromRemote]);
 
   // Always-current snapshot of state so the persisters never read stale values
   const stateRef = useRef({});
@@ -306,35 +540,114 @@ function App() {
     isBreak,
     isLongBreak,
     pomodoroCount,
+    pomodoroFocusElapsed,
   };
 
-  // Shared data (source of truth) — written only on real user changes, so a
-  // frequent timer autosave can never clobber sessions edited on another tab.
-  const persistShared = useCallback(async () => {
+  useEffect(() => {
     if (!user || !dataLoaded) return;
-    const s = stateRef.current;
+    saveTimerDraft(user.uid, {
+      time,
+      isRunning,
+      isPomodoroMode,
+      pomodoroTime,
+      isBreak,
+      isLongBreak,
+      pomodoroCount,
+      pomodoroFocusElapsed,
+    });
+  }, [
+    user,
+    dataLoaded,
+    time,
+    isRunning,
+    isPomodoroMode,
+    pomodoroTime,
+    isBreak,
+    isLongBreak,
+    pomodoroCount,
+    pomodoroFocusElapsed,
+  ]);
+
+  // Persist only the shared fields that actually changed. Keeping these writes
+  // narrow prevents a stale tab changing a setting from overwriting sessions.
+  const persistShared = useCallback(async (fields) => {
+    if (!user || !dataLoaded || accountDeletionRef.current) return;
+    setSyncStatus('saving');
     try {
-      await setDoc(
-        doc(db, 'users', user.uid),
-        {
-          sessions: s.sessions,
-          baselineTotal: s.baselineTotal,
-          pomodoroLoop: s.pomodoroLoop,
-          pomodoroConfig: s.pomodoroConfig,
-          dailyGoal: s.dailyGoal,
-          weeklyGoal: s.weeklyGoal,
-        },
-        { merge: true }
-      );
+      await setDoc(doc(db, 'users', user.uid), fields, { merge: true });
+      setSyncStatus('saved');
     } catch (err) {
+      setSyncStatus('error');
       console.error('Failed to save data to Firestore:', err);
     }
   }, [user, dataLoaded]);
 
-  // Per-tab timer/phase — written frequently while running. Disjoint fields,
-  // so it never touches the shared sessions/settings.
+  const mutateSessionsTransaction = useCallback(
+    async (transform, extraFields = {}) => {
+      if (!user || !dataLoaded || loadedUserId !== user.uid) {
+        throw new Error('Saved data is not ready.');
+      }
+      if (accountDeletionRef.current || sessionMutationRef.current) {
+        throw new Error('Another data operation is already in progress.');
+      }
+
+      sessionMutationRef.current = true;
+      setSessionMutationPending(true);
+      setSyncStatus('saving');
+
+      try {
+        const committedSessions = await applySessionTransform(
+          db,
+          user.uid,
+          transform,
+          extraFields
+        );
+        syncSessionsFromRemote(committedSessions);
+        setSyncStatus('saved');
+        return committedSessions;
+      } catch (error) {
+        setSyncStatus('error');
+        throw error;
+      } finally {
+        sessionMutationRef.current = false;
+        setSessionMutationPending(false);
+      }
+    },
+    [user, dataLoaded, loadedUserId, syncSessionsFromRemote]
+  );
+
+  const acquireTimerLease = useCallback(async () => {
+    if (!user || !dataLoaded) throw new Error('Timer data is not ready.');
+    const userRef = doc(db, 'users', user.uid);
+    const now = Date.now();
+    const lease = { tabId: tabIdRef.current, expiresAt: now + TIMER_LEASE_MS };
+
+    await runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(userRef);
+      const current = snapshot.exists() ? snapshot.data().activeTimerLease : null;
+      const heldByAnotherTab =
+        isPlainObject(current) &&
+        current.tabId !== tabIdRef.current &&
+        isFiniteNumber(current.expiresAt) &&
+        current.expiresAt > now;
+      if (heldByAnotherTab) throw new Error('TIMER_LEASE_HELD');
+      transaction.set(userRef, { activeTimerLease: lease }, { merge: true });
+    });
+
+    ownsTimerLeaseRef.current = true;
+    remoteTimerLeaseRef.current = lease;
+  }, [user, dataLoaded]);
+
+  // Timer/phase fields are written only by the tab holding the active lease.
   const persistTimer = useCallback(async () => {
-    if (!user || !dataLoaded) return;
+    if (
+      !user ||
+      !dataLoaded ||
+      accountDeletionRef.current ||
+      !ownsTimerLeaseRef.current
+    ) {
+      return;
+    }
     const s = stateRef.current;
     try {
       await setDoc(
@@ -348,16 +661,33 @@ function App() {
           isBreak: s.isBreak,
           isLongBreak: s.isLongBreak,
           pomodoroCount: s.pomodoroCount,
+          pomodoroFocusElapsed: s.pomodoroFocusElapsed,
+          activeTimerLease:
+            s.isRunning || s.time > 0 || s.pomodoroFocusElapsed > 0
+              ? { tabId: tabIdRef.current, expiresAt: Date.now() + TIMER_LEASE_MS }
+              : null,
         },
         { merge: true }
       );
+      if (!s.isRunning && s.time === 0 && s.pomodoroFocusElapsed === 0) {
+        ownsTimerLeaseRef.current = false;
+        remoteTimerLeaseRef.current = null;
+      }
     } catch (err) {
       console.error('Failed to save timer to Firestore:', err);
     }
   }, [user, dataLoaded]);
 
   useEffect(() => {
-    if (!isRunning || !dataLoaded) return;
+    const hasUnsavedProgress =
+      stateRef.current.time > 0 || stateRef.current.pomodoroFocusElapsed > 0;
+    if (
+      !dataLoaded ||
+      !ownsTimerLeaseRef.current ||
+      (!isRunning && !hasUnsavedProgress)
+    ) {
+      return;
+    }
     const id = setInterval(persistTimer, 15000);
     return () => clearInterval(id);
   }, [isRunning, dataLoaded, persistTimer]);
@@ -368,23 +698,18 @@ function App() {
   }, [isRunning]);
 
   useEffect(() => {
-    if (dataLoaded) persistShared();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [sessions]);
-
-  useEffect(() => {
-    if (dataLoaded) persistShared();
+    if (dataLoaded) persistShared({ dailyGoal, weeklyGoal });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dailyGoal, weeklyGoal]);
 
   // Persist the migrated baseline once it's computed on load.
   useEffect(() => {
-    if (dataLoaded) persistShared();
+    if (dataLoaded) persistShared({ baselineTotal });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [baselineTotal]);
 
   useEffect(() => {
-    if (dataLoaded) persistShared();
+    if (dataLoaded) persistShared({ pomodoroConfig, pomodoroLoop });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [pomodoroConfig, pomodoroLoop]);
 
@@ -404,29 +729,56 @@ function App() {
       const d = snap.data();
       if (!d) return;
       const cur = stateRef.current;
-
-      if (Array.isArray(d.sessions) && JSON.stringify(d.sessions) !== JSON.stringify(cur.sessions)) {
-        setSessions(d.sessions);
+      const remoteLease = isPlainObject(d.activeTimerLease) ? d.activeTimerLease : null;
+      remoteTimerLeaseRef.current = remoteLease;
+      if (
+        cur.isRunning &&
+        ownsTimerLeaseRef.current &&
+        remoteLease &&
+        remoteLease.tabId !== tabIdRef.current &&
+        isFiniteNumber(remoteLease.expiresAt) &&
+        remoteLease.expiresAt > Date.now()
+      ) {
+        ownsTimerLeaseRef.current = false;
+        setIsRunning(false);
+        alert('This timer was paused because it was started in another tab or device.');
       }
-      if (typeof d.baselineTotal === 'number' && d.baselineTotal !== cur.baselineTotal) {
+
+      if (
+        numberInRange(d.baselineTotal, 0, 100 * 365 * 24 * 3600) &&
+        d.baselineTotal !== cur.baselineTotal
+      ) {
         setBaselineTotal(d.baselineTotal);
       }
-      if (typeof d.dailyGoal === 'number' && d.dailyGoal !== cur.dailyGoal) {
+      if (numberInRange(d.dailyGoal, 60, 24 * 3600) && d.dailyGoal !== cur.dailyGoal) {
         setDailyGoal(d.dailyGoal);
       }
-      if (typeof d.weeklyGoal === 'number' && d.weeklyGoal !== cur.weeklyGoal) {
+      if (
+        numberInRange(d.weeklyGoal, 60, 7 * 24 * 3600) &&
+        d.weeklyGoal !== cur.weeklyGoal
+      ) {
         setWeeklyGoal(d.weeklyGoal);
       }
       if (typeof d.pomodoroLoop === 'boolean' && d.pomodoroLoop !== cur.pomodoroLoop) {
         setPomodoroLoop(d.pomodoroLoop);
       }
-      const remoteCfg = { ...DEFAULT_POMODORO, ...(d.pomodoroConfig || {}) };
+      const remoteCfg = sanitizePomodoroConfig(d.pomodoroConfig);
       if (JSON.stringify(remoteCfg) !== JSON.stringify(cur.pomodoroConfig)) {
         setPomodoroConfig(remoteCfg);
       }
     });
     return () => unsub();
   }, [user, dataLoaded]);
+
+  useEffect(() => {
+    if (!user || !dataLoaded) return;
+    return subscribeToStoredSessions(
+      db,
+      user.uid,
+      syncSessionsFromRemote,
+      (error) => console.error('Realtime session synchronization failed:', error)
+    );
+  }, [user, dataLoaded, syncSessionsFromRemote]);
 
   // Tick the clock every 30s (and on focus/visibility) so derived period
   // stats recompute and roll over at midnight even while the app sits idle.
@@ -453,68 +805,44 @@ function App() {
       setTime((prev) => prev + deltaSecs);
 
       if (isPomodoroMode) {
-        const workSecs = pomodoroConfig.work * 60;
-        const shortSecs = pomodoroConfig.shortBreak * 60;
-        const longSecs = pomodoroConfig.longBreak * 60;
-        const every = Math.max(1, pomodoroConfig.longBreakEvery);
+        const advanced = advancePomodoro(
+          {
+            pomodoroTime,
+            isBreak,
+            isLongBreak,
+            pomodoroCount: pomodoroCountRef.current,
+          },
+          deltaSecs,
+          pomodoroConfig,
+          pomodoroLoop
+        );
 
-        setPomodoroTime((currentPomoTime) => {
-          let remainingDelta = deltaSecs;
-          let pTime = currentPomoTime;
-          let breakState = isBreak;
-          let longState = isLongBreak;
-          let count = pomodoroCountRef.current;
-          const loopState = pomodoroLoop;
-          let timerShouldStop = false;
-
-          while (remainingDelta > 0 && !timerShouldStop) {
-            if (remainingDelta < pTime) {
-              pTime -= remainingDelta;
-              remainingDelta = 0;
-            } else {
-              remainingDelta -= pTime;
-              try {
-                audioRef.current.play().catch(() => {});
-              } catch (e) {}
-
-              if (!breakState) {
-                // A work session just finished.
-                count += 1;
-                if (loopState) {
-                  breakState = true;
-                  longState = count % every === 0; // long break every Nth work session
-                  pTime = longState ? longSecs : shortSecs;
-                } else {
-                  pTime = 0;
-                  timerShouldStop = true;
-                  setIsRunning(false);
-                }
-              } else {
-                // A break just finished -> back to work.
-                breakState = false;
-                longState = false;
-                if (loopState) {
-                  pTime = workSecs;
-                } else {
-                  pTime = 0;
-                  timerShouldStop = true;
-                  setIsRunning(false);
-                }
-              }
-            }
+        setPomodoroTime(advanced.pomodoroTime);
+        setIsBreak(advanced.isBreak);
+        setIsLongBreak(advanced.isLongBreak);
+        setPomodoroFocusElapsed((previous) => previous + advanced.focusSecondsConsumed);
+        if (advanced.pomodoroCount !== pomodoroCountRef.current) {
+          pomodoroCountRef.current = advanced.pomodoroCount;
+          setPomodoroCount(advanced.pomodoroCount);
+        }
+        if (!advanced.running) setIsRunning(false);
+        if (advanced.phaseChanged) {
+          try {
+            audioRef.current.play().catch(() => {});
+          } catch {
+            // Audio is optional; browsers may block playback without interaction.
           }
-
-          if (breakState !== isBreak) setIsBreak(breakState);
-          if (longState !== isLongBreak) setIsLongBreak(longState);
-          if (count !== pomodoroCountRef.current) {
-            pomodoroCountRef.current = count;
-            setPomodoroCount(count);
-          }
-          return pTime;
-        });
+        }
       }
     },
-    [isPomodoroMode, isBreak, isLongBreak, pomodoroLoop, pomodoroConfig]
+    [
+      isPomodoroMode,
+      pomodoroTime,
+      isBreak,
+      isLongBreak,
+      pomodoroLoop,
+      pomodoroConfig,
+    ]
   );
 
   useEffect(() => {
@@ -524,11 +852,11 @@ function App() {
     }
 
     if (!lastTickRef.current) {
-      lastTickRef.current = Date.now();
+      lastTickRef.current = performance.now();
     }
 
     const tick = () => {
-      const now = Date.now();
+      const now = performance.now();
       const elapsedMs = now - (lastTickRef.current || now);
       const deltaSecs = Math.floor(elapsedMs / 1000);
       if (deltaSecs >= 1) {
@@ -564,71 +892,140 @@ function App() {
       .padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
   };
 
-  const handleStart = () => setIsRunning(true);
-  const handlePause = () => setIsRunning(false);
+  const handleStart = async () => {
+    try {
+      await acquireTimerLease();
+      setIsRunning(true);
+    } catch (err) {
+      console.error('Could not acquire timer lease:', err);
+      alert(
+        err.message === 'TIMER_LEASE_HELD'
+          ? 'A timer is already running in another tab or device.'
+          : 'The timer could not start. Check your connection and try again.'
+      );
+    }
+  };
 
-  const handleReset = () => {
+  const handlePause = () => {
+    if (ownsTimerLeaseRef.current) setIsRunning(false);
+  };
+
+  const handleReset = async () => {
+    const lease = remoteTimerLeaseRef.current;
+    if (
+      lease &&
+      lease.tabId !== tabIdRef.current &&
+      isFiniteNumber(lease.expiresAt) &&
+      lease.expiresAt > Date.now()
+    ) {
+      alert('The timer is active in another tab or device and cannot be reset here.');
+      return;
+    }
+    try {
+      if (!ownsTimerLeaseRef.current) await acquireTimerLease();
+    } catch (err) {
+      console.error('Could not acquire timer lease for reset:', err);
+      alert('The timer could not be reset because another device may be using it.');
+      return;
+    }
+
     setIsRunning(false);
     setTime(0);
     setPomodoroTime(pomodoroConfig.work * 60);
     setIsBreak(false);
     setIsLongBreak(false);
     setPomodoroCount(0);
+    setPomodoroFocusElapsed(0);
     pomodoroCountRef.current = 0;
+    clearTimerDraft(user?.uid);
     // Persist the cleared timer so a reload doesn't resume a stale value.
     setTimeout(() => persistTimer(), 0);
   };
 
+  const deleteCapturedSessions = async (ids, errorMessage, extraFields = {}) => {
+    const keys = new Set(ids.map(sessionIdKey));
+    try {
+      await mutateSessionsTransaction(
+        (remoteSessions) =>
+          remoteSessions.filter(
+            (session) => !isPlainObject(session) || !keys.has(sessionIdKey(session.id))
+          ),
+        extraFields
+      );
+      return true;
+    } catch (err) {
+      console.error(errorMessage, err);
+      alert(
+        'The change could not be completed. Refresh to see confirmed server data; no unrelated sessions were modified.'
+      );
+      return false;
+    }
+  };
+
   // Stats are derived from sessions, so "resetting" a period means removing
-  // that period's saved sessions. These are destructive and confirmed.
-  const handleResetToday = () => {
+  // that period's saved sessions. Capture exact IDs so concurrent new sessions
+  // are never deleted by a bulk operation.
+  const handleResetToday = async () => {
     const key = dateKey(new Date());
-    const affected = sessions.filter((s) => dateKey(s.timestamp) === key).length;
-    if (affected === 0) return;
+    const affectedSessions = sessions.filter((s) => dateKey(s.timestamp) === key);
+    if (affectedSessions.length === 0) return;
     if (
       window.confirm(
-        `Delete today's ${affected} saved session(s)? This clears today's stats and can't be undone.`
+        `Delete today's ${affectedSessions.length} saved session(s)? This clears today's stats and can't be undone.`
       )
     ) {
-      setSessions(sessions.filter((s) => dateKey(s.timestamp) !== key));
+      await deleteCapturedSessions(
+        affectedSessions.map((session) => session.id),
+        'Failed to delete today sessions:'
+      );
     }
   };
 
-  const handleResetWeek = () => {
+  const handleResetWeek = async () => {
     const key = getWeekKey(new Date());
-    const affected = sessions.filter((s) => getWeekKey(s.timestamp) === key).length;
-    if (affected === 0) return;
+    const affectedSessions = sessions.filter((s) => getWeekKey(s.timestamp) === key);
+    if (affectedSessions.length === 0) return;
     if (
       window.confirm(
-        `Delete this week's ${affected} saved session(s)? This clears this week's stats and can't be undone.`
+        `Delete this week's ${affectedSessions.length} saved session(s)? This clears this week's stats and can't be undone.`
       )
     ) {
-      setSessions(sessions.filter((s) => getWeekKey(s.timestamp) !== key));
+      await deleteCapturedSessions(
+        affectedSessions.map((session) => session.id),
+        'Failed to delete week sessions:'
+      );
     }
   };
 
-  const handleResetMonth = () => {
+  const handleResetMonth = async () => {
     const key = monthKey(new Date());
-    const affected = sessions.filter((s) => monthKey(s.timestamp) === key).length;
-    if (affected === 0) return;
+    const affectedSessions = sessions.filter((s) => monthKey(s.timestamp) === key);
+    if (affectedSessions.length === 0) return;
     if (
       window.confirm(
-        `Delete this month's ${affected} saved session(s)? This clears this month's stats and can't be undone.`
+        `Delete this month's ${affectedSessions.length} saved session(s)? This clears this month's stats and can't be undone.`
       )
     ) {
-      setSessions(sessions.filter((s) => monthKey(s.timestamp) !== key));
+      await deleteCapturedSessions(
+        affectedSessions.map((session) => session.id),
+        'Failed to delete month sessions:'
+      );
     }
   };
 
-  const handleResetTotal = () => {
+  const handleResetTotal = async () => {
     if (sessions.length === 0 && baselineTotal === 0) return;
     if (
       window.confirm(
         `⚠️ WARNING: Delete ALL ${sessions.length} saved session(s) and reset your lifetime total? This wipes your entire study history and cannot be undone.`
       )
     ) {
-      setSessions([]);
-      setBaselineTotal(0);
+      const deleted = await deleteCapturedSessions(
+        sessions.map((session) => session.id),
+        'Failed to clear study history:',
+        { baselineTotal: 0 }
+      );
+      if (deleted) setBaselineTotal(0);
     }
   };
 
@@ -640,7 +1037,11 @@ function App() {
       version: 1,
       exportedAt: new Date().toISOString(),
       email: user?.email ?? null,
-      sessions,
+      sessions: sessionsForExport(
+        rawSessionsRef.current,
+        legacySessionsRef.current,
+        normalizeSessionForDisplay
+      ),
       baselineTotal,
       dailyGoal,
       weeklyGoal,
@@ -660,18 +1061,60 @@ function App() {
     const file = e.target.files?.[0];
     e.target.value = ''; // allow re-importing the same file later
     if (!file) return;
+    if (file.size > 5 * 1024 * 1024) {
+      alert('Could not import: backup files must be smaller than 5 MB.');
+      return;
+    }
 
     const reader = new FileReader();
-    reader.onload = () => {
+    reader.onload = async () => {
       try {
         const data = JSON.parse(reader.result);
         const incoming = Array.isArray(data?.sessions) ? data.sessions : null;
-        if (!incoming) throw new Error('no sessions');
+        if (!incoming || incoming.length > 5000) {
+          throw new Error('the backup has an invalid sessions list');
+        }
 
-        // Keep only well-formed sessions.
-        const valid = incoming.filter(
-          (s) => s && s.id != null && s.timestamp && typeof s.duration === 'number'
-        );
+        const valid = incoming.map((session, index) => {
+          const normalized = normalizeSessionForDisplay(session);
+          if (!normalized) throw new Error(`session ${index + 1} is invalid`);
+          return normalized;
+        });
+
+        if (data.dailyGoal !== undefined && !numberInRange(data.dailyGoal, 60, 24 * 3600)) {
+          throw new Error('the daily goal is invalid');
+        }
+        if (
+          data.weeklyGoal !== undefined &&
+          !numberInRange(data.weeklyGoal, 60, 7 * 24 * 3600)
+        ) {
+          throw new Error('the weekly goal is invalid');
+        }
+        if (data.pomodoroLoop !== undefined && typeof data.pomodoroLoop !== 'boolean') {
+          throw new Error('the Pomodoro loop setting is invalid');
+        }
+        const importedConfig =
+          data.pomodoroConfig === undefined
+            ? null
+            : sanitizePomodoroConfig(data.pomodoroConfig);
+        if (
+          data.pomodoroConfig !== undefined &&
+          (!isPlainObject(data.pomodoroConfig) ||
+            Object.keys(importedConfig).some(
+              (key) =>
+                data.pomodoroConfig[key] !== undefined &&
+                data.pomodoroConfig[key] !== importedConfig[key]
+            ))
+        ) {
+          throw new Error('the Pomodoro settings are invalid');
+        }
+        if (
+          data.baselineTotal !== undefined &&
+          !numberInRange(data.baselineTotal, 0, 100 * 365 * 24 * 3600)
+        ) {
+          throw new Error('the lifetime baseline is invalid');
+        }
+
         if (
           !window.confirm(
             `Import ${valid.length} session(s)? They'll be merged with your existing history (duplicates by id are skipped).`
@@ -680,37 +1123,64 @@ function App() {
           return;
         }
 
-        // Merge by id so re-importing doesn't duplicate.
-        const byId = new Map(sessions.map((s) => [s.id, s]));
-        valid.forEach((s) => {
-          if (!byId.has(s.id)) {
-            byId.set(s.id, {
-              id: s.id,
-              name: s.name || 'Study Session',
-              subject: (s.subject || '').trim(),
-              duration: s.duration || 0,
-              timestamp: s.timestamp,
+        let addedCount = 0;
+        await mutateSessionsTransaction(
+          (remoteSessions) => {
+            const existingIds = new Set(
+              remoteSessions
+                .filter(isPlainObject)
+                .map((session) => sessionIdKey(session.id))
+            );
+            const additions = valid.filter((session) => {
+              const key = sessionIdKey(session.id);
+              if (existingIds.has(key)) return false;
+              existingIds.add(key);
+              return true;
             });
+            addedCount = additions.length;
+            return [...additions, ...remoteSessions];
+          },
+          (remoteData) => {
+            const fields = {};
+            if (data.dailyGoal !== undefined) fields.dailyGoal = data.dailyGoal;
+            if (data.weeklyGoal !== undefined) fields.weeklyGoal = data.weeklyGoal;
+            if (data.pomodoroLoop !== undefined) fields.pomodoroLoop = data.pomodoroLoop;
+            if (importedConfig) fields.pomodoroConfig = importedConfig;
+            if (data.baselineTotal !== undefined) {
+              const remoteBaseline = numberInRange(
+                remoteData.baselineTotal,
+                0,
+                100 * 365 * 24 * 3600
+              )
+                ? remoteData.baselineTotal
+                : 0;
+              fields.baselineTotal = Math.max(remoteBaseline, data.baselineTotal);
+            }
+            return fields;
           }
-        });
-        const merged = [...byId.values()].sort(
-          (a, b) => new Date(b.timestamp) - new Date(a.timestamp)
         );
-        setSessions(merged);
 
-        if (typeof data.dailyGoal === 'number') setDailyGoal(data.dailyGoal);
-        if (typeof data.weeklyGoal === 'number') setWeeklyGoal(data.weeklyGoal);
-        if (typeof data.pomodoroLoop === 'boolean') setPomodoroLoop(data.pomodoroLoop);
-        if (data.pomodoroConfig)
-          setPomodoroConfig({ ...DEFAULT_POMODORO, ...data.pomodoroConfig });
-        if (typeof data.baselineTotal === 'number')
-          setBaselineTotal((prev) => Math.max(prev, data.baselineTotal));
+        if (data.dailyGoal !== undefined) setDailyGoal(data.dailyGoal);
+        if (data.weeklyGoal !== undefined) setWeeklyGoal(data.weeklyGoal);
+        if (data.pomodoroLoop !== undefined) setPomodoroLoop(data.pomodoroLoop);
+        if (importedConfig) setPomodoroConfig(importedConfig);
+        if (data.baselineTotal !== undefined) {
+          setBaselineTotal((previous) => Math.max(previous, data.baselineTotal));
+        }
 
-        alert(`Imported ${valid.length} session(s).`);
-      } catch {
-        alert('Could not import: the file is not a valid Study Stopwatch backup.');
+        alert(
+          `Imported ${addedCount} session(s). ${valid.length - addedCount} duplicate(s) were skipped.`
+        );
+      } catch (err) {
+        console.error('Failed to import backup:', err);
+        alert(
+          `Could not complete import: ${
+            err.message || 'the file is not a valid backup.'
+          } You can retry safely; confirmed duplicate sessions will be skipped.`
+        );
       }
     };
+    reader.onerror = () => alert('Could not import: the backup file could not be read.');
     reader.readAsText(file);
   };
 
@@ -785,60 +1255,158 @@ function App() {
     }
     if (window.prompt('Type DELETE to confirm.') !== 'DELETE') return;
 
+    const usesPassword = user.providerData.some(
+      (provider) => provider.providerId === 'password'
+    );
+    const password = usesPassword
+      ? window.prompt('Enter your password to confirm account deletion.')
+      : undefined;
+    if (usesPassword && !password) return;
+
     try {
-      await deleteDoc(doc(db, 'users', user.uid));
+      // Reauthenticate before touching Firestore. Cancellation or failure leaves
+      // every existing session and account record unchanged.
+      await reauthenticateAccount(password);
+    } catch (err) {
+      console.error('Account reauthentication failed:', err);
+      alert('Account deletion was cancelled because your identity could not be verified.');
+      return;
+    }
+
+    const userRef = doc(db, 'users', user.uid);
+    let backup = null;
+    let sessionBackup = [];
+    let dataDeleted = false;
+    accountDeletionRef.current = true;
+    setIsRunning(false);
+
+    try {
+      backup = await getDoc(userRef);
+      sessionBackup = await deleteAllStoredSessions(db, user.uid);
+      await deleteDoc(userRef);
+      dataDeleted = true;
       await deleteAccount();
       // onAuthStateChanged will drop us back to the login screen.
     } catch (err) {
-      if (err.code === 'auth/requires-recent-login') {
-        alert(
-          'For security, please log out and log back in, then delete your account again. (Your study data has been removed.)'
-        );
-      } else {
-        alert('Could not delete account: ' + (err.message || err.code));
+      console.error('Account deletion failed:', err);
+      sessionBackup = err.sessionBackup || sessionBackup;
+      let documentRestored = !dataDeleted || (dataDeleted && backup && !backup.exists());
+      let sessionsRestored = sessionBackup.length === 0;
+
+      if (dataDeleted && backup?.exists()) {
+        try {
+          await setDoc(userRef, backup.data());
+          documentRestored = true;
+        } catch (restoreErr) {
+          console.error('Failed to restore account data after deletion error:', restoreErr);
+        }
       }
+      if (sessionBackup.length > 0) {
+        try {
+          await restoreStoredSessions(db, user.uid, sessionBackup);
+          sessionsRestored = true;
+        } catch (restoreErr) {
+          console.error('Failed to restore session data after deletion error:', restoreErr);
+        }
+      }
+
+      accountDeletionRef.current = false;
+      alert(
+        documentRestored && sessionsRestored
+          ? 'The account was not deleted. Your study data was preserved.'
+          : 'Account deletion failed and automatic data restoration also failed. Contact support before making more changes.'
+      );
     }
   };
 
-  const handleSaveSession = () => {
-    const workSecs = pomodoroConfig.work * 60;
-    // In Pomodoro mode, credit the elapsed focus time of the current work
-    // block (or a full block if we're mid-break); otherwise use the stopwatch.
-    const sessionTime = isPomodoroMode
-      ? isBreak
-        ? workSecs
-        : workSecs - pomodoroTime
-      : time;
+  const handleSaveSession = async () => {
+    if (saveInFlightRef.current) return;
+    if (!user || loadedUserId !== user.uid) {
+      alert('Your saved data is still loading. Please try again in a moment.');
+      return;
+    }
 
-    if (sessionTime <= 0 && time === 0) {
+    const workSecs = pomodoroConfig.work * 60;
+    // Pomodoro sessions count accumulated focus seconds only; breaks never
+    // contribute to study statistics or the saved session duration.
+    const sessionTime = isPomodoroMode ? pomodoroFocusElapsed : time;
+
+    if (sessionTime <= 0) {
       alert('Please run the timer before saving a session!');
       return;
     }
 
+    const normalizedName = sessionName.trim();
+    const normalizedSubject = sessionSubject.trim();
+    if (normalizedName.length > 200 || normalizedSubject.length > 100) {
+      alert('Session names must be 200 characters or fewer and subjects 100 or fewer.');
+      return;
+    }
+
+    const endedAt = new Date();
+    const elapsedWallSeconds = Math.max(time, sessionTime);
+    const startedAt = new Date(endedAt.getTime() - elapsedWallSeconds * 1000);
     const newSession = {
-      id: Date.now(),
-      name: sessionName || `Study Session ${sessions.length + 1}`,
-      subject: sessionSubject.trim(),
-      duration: sessionTime > 0 ? sessionTime : time,
-      timestamp: new Date().toISOString(),
+      id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
+      name: normalizedName || `Study Session ${sessions.length + 1}`,
+      subject: normalizedSubject,
+      duration: sessionTime,
+      startedAt: startedAt.toISOString(),
+      endedAt: endedAt.toISOString(),
+      timestamp: endedAt.toISOString(),
+      timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     };
 
-    setSessions([newSession, ...sessions]);
-    setTime(0);
-    setSessionName('');
-    setSessionSubject('');
-    setShowNameInput(false);
-    setIsRunning(false);
-    setPomodoroTime(workSecs);
-    setIsBreak(false);
-    setIsLongBreak(false);
-    setPomodoroCount(0);
-    pomodoroCountRef.current = 0;
+    saveInFlightRef.current = true;
+    setIsSavingSession(true);
+
+    try {
+      const newSessionKey = sessionIdKey(newSession.id);
+      await mutateSessionsTransaction((remoteSessions) => [
+        newSession,
+        ...remoteSessions.filter(
+          (session) =>
+            !isPlainObject(session) || sessionIdKey(session.id) !== newSessionKey
+        ),
+      ]);
+
+      setTime(0);
+      setSessionName('');
+      setSessionSubject('');
+      setShowNameInput(false);
+      setIsRunning(false);
+      setPomodoroTime(workSecs);
+      setIsBreak(false);
+      setIsLongBreak(false);
+      setPomodoroCount(0);
+      setPomodoroFocusElapsed(0);
+      pomodoroCountRef.current = 0;
+      clearTimerDraft(user.uid);
+      setTimeout(() => persistTimer(), 0);
+    } catch (err) {
+      console.error('Failed to save study session:', err);
+      alert('The session was not saved. Check your connection and press Save again.');
+    } finally {
+      saveInFlightRef.current = false;
+      setIsSavingSession(false);
+    }
   };
 
   const togglePomodoroMode = () => {
-    setIsPomodoroMode(!isPomodoroMode);
-    if (!isPomodoroMode) {
+    if (!isPomodoroMode && time > 0) {
+      alert('Save or reset the current stopwatch session before switching to Pomodoro.');
+      return;
+    }
+    if (isPomodoroMode && pomodoroFocusElapsed > 0) {
+      alert('Save or reset the current Pomodoro session before switching modes.');
+      return;
+    }
+
+    const nextMode = !isPomodoroMode;
+    setIsPomodoroMode(nextMode);
+    setTime(0);
+    setPomodoroFocusElapsed(0);
+    if (nextMode) {
       setPomodoroTime(pomodoroConfig.work * 60);
       setIsBreak(false);
       setIsLongBreak(false);
@@ -859,22 +1427,24 @@ function App() {
         longBreak: clamp(patch.longBreak ?? prev.longBreak, 1, 120),
         longBreakEvery: clamp(patch.longBreakEvery ?? prev.longBreakEvery, 2, 12),
       };
-      // If sitting idle at the start of a work phase, reflect a new work length now.
-      if (!isRunning && !isBreak) {
+      // Only reset an untouched idle work phase. Changing settings while a
+      // paused session has focus time must never discard that unsaved work.
+      if (!isRunning && !isBreak && pomodoroFocusElapsed === 0) {
         setPomodoroTime(next.work * 60);
         setPomodoroCount(0);
+        setPomodoroFocusElapsed(0);
         pomodoroCountRef.current = 0;
       }
       return next;
     });
   };
 
-  const deleteSession = (id) => {
-    const session = sessions.find((s) => s.id === id);
+  const deleteSession = async (id) => {
+    const session = sessions.find((item) => sessionIdKey(item.id) === sessionIdKey(id));
     const label = session?.name ? `"${session.name}"` : 'this session';
-    if (window.confirm(`Delete ${label}? This action cannot be undone.`)) {
-      setSessions(sessions.filter((s) => s.id !== id));
-    }
+    if (!window.confirm(`Delete ${label}? This action cannot be undone.`)) return;
+
+    await deleteCapturedSessions([id], 'Failed to delete session:');
   };
 
   // Keyboard shortcuts: Space = start/pause, R = reset, F = focus, Esc = exit focus.
@@ -921,19 +1491,34 @@ function App() {
     setEditSubject('');
   };
 
-  const saveEditSession = () => {
+  const saveEditSession = async () => {
     const name = editName.trim();
-    setSessions(
-      sessions.map((s) =>
-        s.id === editingId
-          ? { ...s, name: name || s.name, subject: editSubject.trim() }
-          : s
-      )
-    );
-    cancelEditSession();
-  };
+    const subject = editSubject.trim();
+    if (name.length > 200 || subject.length > 100) {
+      alert('Session names must be 200 characters or fewer and subjects 100 or fewer.');
+      return;
+    }
 
-  const displayTime = isPomodoroMode ? formatTime(pomodoroTime) : formatTime(time);
+    const editingKey = sessionIdKey(editingId);
+    try {
+      await mutateSessionsTransaction((remoteSessions) =>
+        remoteSessions.map((session) => {
+          if (!isPlainObject(session) || sessionIdKey(session.id) !== editingKey) {
+            return session;
+          }
+          return {
+            ...session,
+            name: name || (typeof session.name === 'string' ? session.name : 'Study Session'),
+            subject,
+          };
+        })
+      );
+      cancelEditSession();
+    } catch (err) {
+      console.error('Failed to edit session:', err);
+      alert('The edit was not saved. Your existing session was left unchanged.');
+    }
+  };
 
   // Analytics derived from saved sessions
   const weeklyData = getWeeklyData(sessions);
@@ -970,21 +1555,23 @@ function App() {
     : filteredSessions.slice(0, SESSIONS_PREVIEW);
 
   // Single source of truth: period totals come from saved sessions, plus the
-  // current unsaved stopwatch time (`time`) attributed to the present moment.
+  // current unsaved study time (stopwatch elapsed or Pomodoro focus only).
   // clockTick is referenced so these recompute on the periodic timer.
   void clockTick;
   const statNow = new Date();
-  const todayTime = sumTodaySessions(sessions, statNow) + time;
-  const weekTime = sumWeekSessions(sessions, statNow) + time;
-  const monthTime = sumMonthSessions(sessions, statNow) + time;
-  const totalTime = sumAllSessions(sessions) + time + baselineTotal;
+  const activeStudyTime = isPomodoroMode ? pomodoroFocusElapsed : time;
+  const todayTime = sumTodaySessions(sessions, statNow) + activeStudyTime;
+  const weekTime = sumWeekSessions(sessions, statNow) + activeStudyTime;
+  const monthTime = sumMonthSessions(sessions, statNow) + activeStudyTime;
+  const totalTime = sumAllSessions(sessions) + activeStudyTime + baselineTotal;
 
   const goalProgress = dailyGoal > 0 ? todayTime / dailyGoal : 0;
   const goalReached = goalProgress >= 1;
   const weekProgress = weeklyGoal > 0 ? weekTime / weeklyGoal : 0;
   const weekGoalReached = weekProgress >= 1;
 
-  // While Firebase checks the existing session, show a simple loader
+  // Do not expose one account's in-memory state while another account's
+  // Firestore document is still loading.
   if (authLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
@@ -996,6 +1583,26 @@ function App() {
 
   if (!user) {
     return <Login />;
+  }
+
+  if (loadedUserId !== user.uid) {
+    if (dataLoadError) {
+      return (
+        <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-background px-6 text-center">
+          <p className="max-w-md text-sm text-destructive">{dataLoadError}</p>
+          <Button onClick={() => setLoadAttempt((attempt) => attempt + 1)}>
+            Try again
+          </Button>
+        </div>
+      );
+    }
+
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
+        <Loader2 className="mr-2 size-5 animate-spin" />
+        Loading saved study data…
+      </div>
+    );
   }
 
   // Fullscreen focus view
@@ -1099,7 +1706,7 @@ function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2 self-end sm:self-auto">
+          <div className="flex flex-wrap items-center gap-2 sm:self-auto">
             {streak > 0 && (
               <div
                 className="flex items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-sm font-semibold"
@@ -1109,6 +1716,26 @@ function App() {
                 {streak}
               </div>
             )}
+            <span
+              role="status"
+              aria-live="polite"
+              className={`text-xs ${
+                syncStatus === 'error'
+                  ? 'text-destructive'
+                  : 'text-muted-foreground'
+              }`}
+              title={
+                syncStatus === 'error'
+                  ? 'Some changes could not be synchronized'
+                  : undefined
+              }
+            >
+              {syncStatus === 'saving'
+                ? 'Saving…'
+                : syncStatus === 'error'
+                  ? 'Sync failed'
+                  : 'Saved'}
+            </span>
             <div
               title={user.email}
               className="flex size-9 items-center justify-center rounded-full border bg-muted text-sm font-semibold uppercase text-foreground"
@@ -1472,8 +2099,20 @@ function App() {
                         <option key={s} value={s} />
                       ))}
                     </datalist>
-                    <Button onClick={handleSaveSession} className="sm:w-auto">
-                      <Check /> Save
+                    <Button
+                      onClick={handleSaveSession}
+                      disabled={isSavingSession || sessionMutationPending}
+                      className="sm:w-auto"
+                    >
+                      {isSavingSession ? (
+                        <>
+                          <Loader2 className="animate-spin" /> Saving…
+                        </>
+                      ) : (
+                        <>
+                          <Check /> Save
+                        </>
+                      )}
                     </Button>
                   </div>
 

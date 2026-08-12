@@ -7,6 +7,9 @@ import {
   GoogleAuthProvider,
   signInWithPopup,
   deleteUser,
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  reauthenticateWithPopup,
 } from 'firebase/auth';
 import { auth } from './firebase';
 
@@ -41,9 +44,37 @@ export function AuthProvider({ children }) {
 
   const logout = () => signOut(auth);
 
+  const reauthenticateAccount = async (password) => {
+    const currentUser = auth.currentUser;
+    if (!currentUser) throw new Error('No signed-in user.');
+    const providers = new Set(currentUser.providerData.map((provider) => provider.providerId));
+
+    if (providers.has('google.com')) {
+      await reauthenticateWithPopup(currentUser, new GoogleAuthProvider());
+      return;
+    }
+
+    if (providers.has('password') && currentUser.email && password) {
+      const credential = EmailAuthProvider.credential(currentUser.email, password);
+      await reauthenticateWithCredential(currentUser, credential);
+      return;
+    }
+
+    throw new Error('This account cannot be reauthenticated with its current sign-in method.');
+  };
+
   const deleteAccount = () => deleteUser(auth.currentUser);
 
-  const value = { user, loading, signup, login, loginWithGoogle, logout, deleteAccount };
+  const value = {
+    user,
+    loading,
+    signup,
+    login,
+    loginWithGoogle,
+    logout,
+    reauthenticateAccount,
+    deleteAccount,
+  };
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

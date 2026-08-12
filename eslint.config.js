@@ -24,6 +24,22 @@ export default defineConfig([
     },
     rules: {
       'no-unused-vars': ['error', { varsIgnorePattern: '^[A-Z_]' }],
+      // This project targets React 18 without the React Compiler. Data hydration
+      // and always-current refs are intentional synchronization patterns here.
+      'react-hooks/set-state-in-effect': 'off',
+      'react-hooks/refs': 'off',
+      'react-refresh/only-export-components': [
+        'warn',
+        {
+          allowConstantExport: true,
+          allowExportNames: [
+            'useAuth',
+            'useTheme',
+            'formatDeviceTime',
+            'buttonVariants',
+          ],
+        },
+      ],
     },
   },
 ])

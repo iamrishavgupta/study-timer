@@ -13,7 +13,7 @@ A focused study timer that makes every minute count. Track sessions with a slick
 - **Chrome digital stopwatch** — a hand-built device UI with a cyan seven-segment LCD, tick dial, and working side pushers.
 - **Fullscreen focus mode** — distraction-free giant readout with a soft glowing panel.
 - **Daily goals** — pick a target (1–12h), tracked live with a progress ring.
-- **Insights** — a Sunday–Saturday weekly bar chart and a per-subject time breakdown.
+- **Insights** — a Monday–Sunday weekly bar chart and a per-subject time breakdown.
 - **Sessions** — save each study block with a name and subject, and review your history.
 - **Streaks** — keep your day-over-day study streak alive.
 - **Accounts & sync** — email/password or Google sign-in, with data saved per user in Firestore.

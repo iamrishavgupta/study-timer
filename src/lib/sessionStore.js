@@ -1,0 +1,199 @@
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  onSnapshot,
+  setDoc,
+  writeBatch,
+} from 'firebase/firestore';
+
+export const SESSION_STORAGE_VERSION = 2;
+const BATCH_LIMIT = 400;
+
+const idKey = (id) => `${typeof id}:${String(id)}`;
+
+function hashText(value) {
+  let hash = 2166136261;
+  for (let index = 0; index < value.length; index += 1) {
+    hash ^= value.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+function storageIdForSession(session, suffix = '') {
+  const key = idKey(session?.id);
+  const readable = encodeURIComponent(key).replaceAll('%', '_').slice(0, 80);
+  return `s_${hashText(key)}_${readable}${suffix}`;
+}
+
+function withoutInternalFields(session) {
+  const { __storageId, ...stored } = session;
+  return stored;
+}
+
+function fromSnapshot(snapshot) {
+  return { ...snapshot.data(), __storageId: snapshot.id };
+}
+
+const sessionsCollection = (db, uid) => collection(db, 'users', uid, 'sessions');
+const userDocument = (db, uid) => doc(db, 'users', uid);
+async function commitOperations(db, operations) {
+  for (let offset = 0; offset < operations.length; offset += BATCH_LIMIT) {
+    const batch = writeBatch(db);
+    operations.slice(offset, offset + BATCH_LIMIT).forEach((operation) => {
+      if (operation.type === 'delete') batch.delete(operation.ref);
+      else if (operation.options) batch.set(operation.ref, operation.data, operation.options);
+      else batch.set(operation.ref, operation.data);
+    });
+    await batch.commit();
+  }
+}
+
+export async function getStoredSessions(db, uid) {
+  const snapshot = await getDocs(sessionsCollection(db, uid));
+  return snapshot.docs.map(fromSnapshot);
+}
+
+export function subscribeToStoredSessions(db, uid, onSessions, onError) {
+  return onSnapshot(
+    sessionsCollection(db, uid),
+    (snapshot) => onSessions(snapshot.docs.map(fromSnapshot)),
+    onError
+  );
+}
+
+export async function migrateLegacySessions(db, uid, legacySessions) {
+  const userRef = userDocument(db, uid);
+  const existing = await getStoredSessions(db, uid);
+  const existingIdCounts = new Map();
+  existing.forEach((session) => {
+    const key = idKey(session.id);
+    existingIdCounts.set(key, (existingIdCounts.get(key) || 0) + 1);
+  });
+  const legacyIdCounts = new Map();
+  const operations = [];
+
+  legacySessions.forEach((session, index) => {
+    if (!session || typeof session !== 'object') return;
+    const key = idKey(session.id);
+    const occurrence = (legacyIdCounts.get(key) || 0) + 1;
+    legacyIdCounts.set(key, occurrence);
+    if ((existingIdCounts.get(key) || 0) >= occurrence) return;
+
+    const storageId = storageIdForSession(session, `_legacy_${index}`);
+    operations.push({
+      type: 'set',
+      ref: doc(sessionsCollection(db, uid), storageId),
+      data: { ...withoutInternalFields(session), storageVersion: SESSION_STORAGE_VERSION },
+    });
+  });
+
+  await commitOperations(db, operations);
+  const migrated = await getStoredSessions(db, uid);
+  await setDoc(
+    userRef,
+    {
+      sessionStorageVersion: SESSION_STORAGE_VERSION,
+      sessionMigrationCompletedAt: Date.now(),
+      sessionMigrationCount: migrated.length,
+    },
+    { merge: true }
+  );
+  return migrated;
+}
+export async function applySessionTransform(db, uid, transform, extraFields = {}) {
+  const [storedSessions, userSnapshot] = await Promise.all([
+    getStoredSessions(db, uid),
+    getDoc(userDocument(db, uid)),
+  ]);
+  const userData = userSnapshot.exists() ? userSnapshot.data() : {};
+  const transformed = transform(storedSessions, userData);
+  if (!Array.isArray(transformed)) throw new Error('Session mutation returned invalid data.');
+
+  const prepared = transformed.map((session, index) =>
+    session.__storageId
+      ? session
+      : { ...session, __storageId: storageIdForSession(session, `_new_${index}`) }
+  );
+  const beforeByStorageId = new Map(
+    storedSessions.map((session) => [session.__storageId, session])
+  );
+  const afterStorageIds = new Set(prepared.map((session) => session.__storageId));
+  const operations = [];
+
+  storedSessions.forEach((session) => {
+    if (!afterStorageIds.has(session.__storageId)) {
+      operations.push({
+        type: 'delete',
+        ref: doc(sessionsCollection(db, uid), session.__storageId),
+      });
+    }
+  });
+
+  prepared.forEach((session) => {
+    const previous = beforeByStorageId.get(session.__storageId);
+    const stored = withoutInternalFields(session);
+    if (!previous || JSON.stringify(withoutInternalFields(previous)) !== JSON.stringify(stored)) {
+      operations.push({
+        type: 'set',
+        ref: doc(sessionsCollection(db, uid), session.__storageId),
+        data: stored,
+      });
+    }
+  });
+
+  const resolvedExtra = typeof extraFields === 'function' ? extraFields(userData) : extraFields;
+  if (resolvedExtra && Object.keys(resolvedExtra).length > 0) {
+    operations.push({
+      type: 'set',
+      ref: userDocument(db, uid),
+      data: resolvedExtra,
+      options: { merge: true },
+    });
+  }
+
+  await commitOperations(db, operations);
+  return prepared;
+}
+export async function deleteAllStoredSessions(db, uid) {
+  const sessions = await getStoredSessions(db, uid);
+  try {
+    await commitOperations(
+      db,
+      sessions.map((session) => ({
+        type: 'delete',
+        ref: doc(sessionsCollection(db, uid), session.__storageId),
+      }))
+    );
+    return sessions;
+  } catch (error) {
+    error.sessionBackup = sessions;
+    throw error;
+  }
+}
+
+export async function restoreStoredSessions(db, uid, sessions) {
+  await commitOperations(
+    db,
+    sessions.map((session, index) => ({
+      type: 'set',
+      ref: doc(
+        sessionsCollection(db, uid),
+        session.__storageId || storageIdForSession(session, `_restore_${index}`)
+      ),
+      data: withoutInternalFields(session),
+    }))
+  );
+}
+
+export function sessionsForExport(storedSessions, legacySessions, normalizeLegacy) {
+  const stored = storedSessions.map(withoutInternalFields);
+  const storedIds = new Set(stored.map((session) => idKey(session.id)));
+  const preservedLegacy = legacySessions.filter((session) => {
+    const normalized = normalizeLegacy(session);
+    return !normalized || !storedIds.has(idKey(normalized.id));
+  });
+  return [...stored, ...preservedLegacy];
+}

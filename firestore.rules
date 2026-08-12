@@ -1,0 +1,32 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function owns(userId) {
+      return request.auth != null && request.auth.uid == userId;
+    }
+
+    function validSession() {
+      let data = request.resource.data;
+      return data.id != null
+        && (data.id is string || data.id is int)
+        && data.name is string
+        && data.name.size() <= 200
+        && data.subject is string
+        && data.subject.size() <= 100
+        && data.duration is number
+        && data.duration >= 0
+        && data.duration <= 315360000
+        && data.timestamp is string;
+    }
+
+    match /users/{userId} {
+      allow read, create, update, delete: if owns(userId);
+
+      match /sessions/{sessionId} {
+        allow read, delete: if owns(userId);
+        allow create, update: if owns(userId) && validSession();
+      }
+    }
+  }
+}

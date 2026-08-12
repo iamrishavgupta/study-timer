@@ -54,6 +54,13 @@ function RadialGauge({ cx = 120, cy = 150, rOut = 87, rIn = 66, litCount = 58 })
  * 60-segment radial neon-red progress ring, crisp white inner divider circle,
  * dark LCD glass panel with diagonal glare sheen, and neon red 7-segment digital display.
  */
+function handleControlKeyDown(event, action) {
+  if (event.key !== 'Enter' && event.key !== ' ') return;
+
+  event.preventDefault();
+  if (!event.repeat) action?.();
+}
+
 export function StopwatchDevice({
   time = 0,
   running = false,
@@ -118,6 +125,7 @@ export function StopwatchDevice({
         <g
           className="cursor-pointer transition-transform hover:opacity-90 active:scale-95"
           onClick={onReset}
+          onKeyDown={(event) => handleControlKeyDown(event, onReset)}
           transform="translate(62, 54) rotate(-35)"
           role="button"
           tabIndex={0}
@@ -132,6 +140,7 @@ export function StopwatchDevice({
         <g
           className="cursor-pointer transition-transform hover:opacity-90 active:scale-95"
           onClick={onToggle}
+          onKeyDown={(event) => handleControlKeyDown(event, onToggle)}
           transform="translate(178, 54) rotate(35)"
           role="button"
           tabIndex={0}
@@ -172,6 +181,10 @@ export function StopwatchDevice({
           hasHours ? 'w-[48%]' : 'w-[34%]'
         )}
         onClick={onToggle}
+        onKeyDown={(event) => handleControlKeyDown(event, onToggle)}
+        role="button"
+        tabIndex={0}
+        aria-label={running ? 'Pause stopwatch' : 'Start stopwatch'}
         title={running ? 'Pause Stopwatch' : 'Start Stopwatch'}
       >
         <SevenSegmentDisplay
