@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useId, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { Timer, Mail, Lock, Loader2 } from "lucide-react";
 
@@ -28,6 +28,10 @@ function friendlyError(code) {
       return "Sign-in was cancelled.";
     case "auth/popup-blocked":
       return "Your browser blocked the popup. Please allow popups and try again.";
+    case "auth/network-request-failed":
+      return "Could not reach the sign-in service. Check your connection and try again.";
+    case "auth/operation-not-supported-in-this-environment":
+      return "This sign-in method is unavailable in this browser. Try email and password instead.";
     case "auth/account-exists-with-different-credential":
       return "This email is already registered with a different sign-in method.";
     default:
@@ -36,46 +40,86 @@ function friendlyError(code) {
 }
 
 export default function Login() {
-  const { login, signup, loginWithGoogle } = useAuth();
+  const { login, signup, loginWithGoogle, resetPassword } = useAuth();
   const [isSignup, setIsSignup] = useState(false);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [googleBusy, setGoogleBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  const [pendingAction, setPendingAction] = useState(null);
+  const emailRef = useRef(null);
+  const passwordRef = useRef(null);
+  const errorId = useId();
+  const isBusy = pendingAction !== null;
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError("");
-
-    if (!email || !password) {
-      setError("Please enter both email and password.");
-      return;
+  const validateCredentials = () => {
+    if (!email.trim()) {
+      setError("Please enter your email address.");
+      emailRef.current?.focus();
+      return false;
     }
+    if (!password) {
+      setError("Please enter your password.");
+      passwordRef.current?.focus();
+      return false;
+    }
+    if (isSignup && password.length < 6) {
+      setError("Password should be at least 6 characters.");
+      passwordRef.current?.focus();
+      return false;
+    }
+    return true;
+  };
 
-    setBusy(true);
+  const handleSubmit = async (event) => {
+    event.preventDefault();
+    if (isBusy) return;
+    setError("");
+    setMessage("");
+    if (!validateCredentials()) return;
+
+    setPendingAction("email");
     try {
-      if (isSignup) {
-        await signup(email, password);
-      } else {
-        await login(email, password);
-      }
+      if (isSignup) await signup(email.trim(), password);
+      else await login(email.trim(), password);
     } catch (err) {
       setError(friendlyError(err.code));
     } finally {
-      setBusy(false);
+      setPendingAction(null);
     }
   };
 
   const handleGoogle = async () => {
+    if (isBusy) return;
     setError("");
-    setGoogleBusy(true);
+    setMessage("");
+    setPendingAction("google");
     try {
       await loginWithGoogle();
     } catch (err) {
       setError(friendlyError(err.code));
     } finally {
-      setGoogleBusy(false);
+      setPendingAction(null);
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    if (isBusy) return;
+    setError("");
+    setMessage("");
+    if (!email.trim()) {
+      setError("Enter your email address first, then choose Forgot password.");
+      emailRef.current?.focus();
+      return;
+    }
+    setPendingAction("reset");
+    try {
+      await resetPassword(email.trim());
+      setMessage("Password reset email sent. Check your inbox and spam folder.");
+    } catch (err) {
+      setError(friendlyError(err.code));
+    } finally {
+      setPendingAction(null);
     }
   };
 
@@ -119,12 +163,20 @@ export default function Login() {
                     Email
                   </Label>
                   <Input
+                    ref={emailRef}
                     id="email"
                     type="email"
                     value={email}
-                    onChange={(e) => setEmail(e.target.value)}
+                    onChange={(event) => {
+                      setEmail(event.target.value);
+                      if (error) setError("");
+                    }}
                     placeholder="you@example.com"
                     autoComplete="email"
+                    required
+                    disabled={isBusy}
+                    aria-invalid={Boolean(error)}
+                    aria-describedby={error ? errorId : undefined}
                   />
                 </div>
 
@@ -134,22 +186,48 @@ export default function Login() {
                     Password
                   </Label>
                   <Input
+                    ref={passwordRef}
                     id="password"
                     type="password"
                     value={password}
-                    onChange={(e) => setPassword(e.target.value)}
+                    onChange={(event) => {
+                      setPassword(event.target.value);
+                      if (error) setError("");
+                    }}
                     placeholder="••••••••"
                     autoComplete={isSignup ? "new-password" : "current-password"}
+                    required
+                    minLength={isSignup ? 6 : undefined}
+                    disabled={isBusy}
+                    aria-invalid={Boolean(error)}
+                    aria-describedby={error ? errorId : undefined}
                   />
+                  {!isSignup && (
+                    <button
+                      type="button"
+                      className="min-h-11 self-end rounded-md px-2 text-xs font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={handlePasswordReset}
+                      disabled={isBusy}
+                    >
+                      {pendingAction === "reset" ? "Sending…" : "Forgot password?"}
+                    </button>
+                  )}
                 </div>
 
                 {error && (
-                  <p className="text-sm font-medium text-destructive">{error}</p>
+                  <p id={errorId} className="text-sm font-medium text-destructive" role="alert">
+                    {error}
+                  </p>
+                )}
+                {message && (
+                  <p className="text-sm font-medium text-success" role="status">
+                    {message}
+                  </p>
                 )}
 
-                <Button type="submit" size="lg" disabled={busy} className="mt-1 w-full">
-                  {busy && <Loader2 className="size-4 animate-spin" />}
-                  {busy ? "Please wait…" : isSignup ? "Sign Up" : "Log In"}
+                <Button type="submit" size="lg" disabled={isBusy} className="mt-1 w-full">
+                  {pendingAction === "email" && <Loader2 className="size-4 animate-spin" />}
+                  {pendingAction === "email" ? "Please wait…" : isSignup ? "Sign Up" : "Log In"}
                 </Button>
               </form>
 
@@ -166,25 +244,27 @@ export default function Login() {
                 variant="outline"
                 size="lg"
                 onClick={handleGoogle}
-                disabled={googleBusy || busy}
+                disabled={isBusy}
                 className="w-full"
               >
-                {googleBusy ? (
+                {pendingAction === "google" ? (
                   <Loader2 className="size-4 animate-spin" />
                 ) : (
                   <GoogleIcon className="size-5" />
                 )}
-                {googleBusy ? "Please wait…" : "Continue with Google"}
+                {pendingAction === "google" ? "Please wait…" : "Continue with Google"}
               </Button>
 
               <p className="mt-6 text-center text-sm text-muted-foreground">
                 {isSignup ? "Already have an account?" : "Don't have an account?"}{" "}
                 <button
                   type="button"
-                  className="font-semibold text-primary hover:underline"
+                  disabled={isBusy}
+                  className="min-h-11 rounded-md px-2 font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
                   onClick={() => {
                     setIsSignup(!isSignup);
                     setError("");
+                    setMessage("");
                   }}
                 >
                   {isSignup ? "Log in" : "Sign up"}

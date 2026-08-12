@@ -1,11 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
+import { motion, useReducedMotion } from 'framer-motion';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 
 import { Card, CardContent } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { CalendarLogo } from '@/components/Icons';
 import { cn } from '@/lib/utils';
-import { dateKey, getDailyTotals, formatDuration } from '@/lib/stats';
+import { dateKey, getDailyTotals, formatDuration, getStudyYears } from '@/lib/stats';
 
 // Colour intensity buckets (tuned for study minutes).
 const LEVEL_CLASS = [
@@ -44,11 +45,27 @@ function cellTitle(date, seconds) {
   return `${label} · ${seconds ? formatDuration(seconds) : 'No study'}`;
 }
 
-export function CalendarHeatmap({ sessions }) {
+function dateFromKey(key) {
+  const [year, month, day] = key.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+
+export const CalendarHeatmap = React.memo(function CalendarHeatmap({ sessions }) {
   const now = new Date();
-  const [year, setYear] = useState(now.getFullYear());
+  const currentYear = now.getFullYear();
+  const todayKey = dateKey(now);
+  const [year, setYear] = useState(currentYear);
+  const [selectedKey, setSelectedKey] = useState(todayKey);
+  const shouldReduceMotion = useReducedMotion();
 
   const totals = useMemo(() => getDailyTotals(sessions), [sessions]);
+  const studyYears = useMemo(() => getStudyYears(sessions).sort((a, b) => a - b), [sessions]);
+
+  useEffect(() => {
+    if (studyYears.includes(year)) return;
+    setYear(currentYear);
+    setSelectedKey(todayKey);
+  }, [currentYear, studyYears, todayKey, year]);
 
   // GitHub-style grid, Monday-based columns spanning the calendar year.
   const yearColumns = useMemo(() => {
@@ -80,15 +97,52 @@ export function CalendarHeatmap({ sessions }) {
     return columns;
   }, [year]);
 
-  const yearTotal = useMemo(() => {
-    let sum = 0;
-    for (const [k, v] of Object.entries(totals)) {
-      if (Number(k.split('-')[0]) === year) sum += v;
+  const monthlySummary = useMemo(() => {
+    const months = MONTHS.map((name) => ({ name, seconds: 0, activeDays: 0 }));
+    for (const [key, seconds] of Object.entries(totals)) {
+      const [entryYear, entryMonth] = key.split('-').map(Number);
+      if (entryYear === year && seconds > 0) {
+        months[entryMonth - 1].seconds += seconds;
+        months[entryMonth - 1].activeDays += 1;
+      }
     }
-    return sum;
+    return months;
   }, [totals, year]);
 
-  const todayKey = dateKey(now);
+  const yearTotal = monthlySummary.reduce((sum, month) => sum + month.seconds, 0);
+  const selectedDate = dateFromKey(selectedKey);
+  const selectedSeconds = totals[selectedKey] || 0;
+  const selectedLabel = cellTitle(selectedDate, selectedSeconds);
+
+  const selectYear = (nextYear) => {
+    if (!studyYears.includes(nextYear)) return;
+    setYear(nextYear);
+    setSelectedKey(nextYear === currentYear ? todayKey : `${nextYear}-01-01`);
+  };
+
+  const moveSelection = (currentDate, deltaDays) => {
+    const next = new Date(currentDate);
+    next.setDate(next.getDate() + deltaDays);
+    if (next.getFullYear() !== year) return;
+    const nextKey = dateKey(next);
+    setSelectedKey(nextKey);
+    requestAnimationFrame(() => {
+      document.querySelector(`[data-activity-date="${nextKey}"]`)?.focus();
+    });
+  };
+
+  const handleCellKeyDown = (event, date) => {
+    const moves = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 };
+    if (moves[event.key]) {
+      event.preventDefault();
+      moveSelection(date, moves[event.key]);
+    } else if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      const next = new Date(date);
+      next.setMonth(event.key === 'Home' ? 0 : 11, event.key === 'Home' ? 1 : 31);
+      moveSelection(date, Math.round((next - date) / 86400000));
+    }
+  };
 
   return (
     <Card>
@@ -105,16 +159,28 @@ export function CalendarHeatmap({ sessions }) {
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => setYear((y) => y - 1)}
-              aria-label="Previous year"
+              onClick={() => selectYear(year - 1)}
+              disabled={!studyYears.includes(year - 1)}
+              aria-label="Previous year with study activity"
             >
               <ChevronLeft className="size-4" />
             </Button>
+            <select
+              value={year}
+              onChange={(event) => selectYear(Number(event.target.value))}
+              className="min-h-11 rounded-md border border-input bg-transparent px-2 text-sm font-semibold outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label="Activity year"
+            >
+              {studyYears.map((availableYear) => (
+                <option key={availableYear} value={availableYear}>{availableYear}</option>
+              ))}
+            </select>
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => setYear((y) => y + 1)}
-              aria-label="Next year"
+              onClick={() => selectYear(year + 1)}
+              disabled={!studyYears.includes(year + 1)}
+              aria-label="Next year with study activity"
             >
               <ChevronRight className="size-4" />
             </Button>
@@ -122,9 +188,9 @@ export function CalendarHeatmap({ sessions }) {
         </div>
 
         {/* Year (GitHub-style) grid */}
-        <div className="flex gap-2 overflow-x-auto pb-1">
+        <div className="activity-scroll flex gap-2 overflow-x-auto pb-2" role="region" aria-label={`${year} activity calendar; scroll horizontally to see all days`}>
           {/* Weekday labels */}
-          <div className="mt-[18px] flex shrink-0 flex-col gap-[3px] pr-1">
+          <div className="mt-[18px] flex shrink-0 flex-col gap-[3px] pr-1" aria-hidden="true">
             {WEEKDAYS.map((d, i) => (
               <span key={d} className="h-3 text-[9px] leading-3 text-muted-foreground">
                 {i % 2 === 0 ? d : ''}
@@ -134,7 +200,7 @@ export function CalendarHeatmap({ sessions }) {
 
           <div className="flex flex-col gap-[3px]">
             {/* Month labels */}
-            <div className="flex gap-[3px]">
+            <div className="flex gap-[3px]" aria-hidden="true">
               {yearColumns.map((col, i) => (
                 <div key={i} className="relative h-3.5 w-3">
                   {col.monthLabel && (
@@ -147,21 +213,39 @@ export function CalendarHeatmap({ sessions }) {
             </div>
 
             {/* Columns of days */}
-            <div className="flex gap-[3px]">
+            <div className="flex gap-[3px]" aria-label={`${year} daily study activity`}>
               {yearColumns.map((col, ci) => (
                 <div key={ci} className="flex flex-col gap-[3px]">
-                  {col.days.map((date, di) => {
+                  {col.days.map((date) => {
                     const key = dateKey(date);
                     const inYear = date.getFullYear() === year;
                     const secs = totals[key] || 0;
+                    const title = cellTitle(date, secs);
+                    const cellClass = cn(
+                      'size-3 rounded-[3px] ring-1 ring-inset ring-black/5 dark:ring-white/5',
+                      inYear ? LEVEL_CLASS[levelFor(secs)] : 'bg-transparent ring-transparent',
+                      key === todayKey && 'ring-2 ring-primary'
+                    );
+
+                    if (!inYear) {
+                      return <span key={key} className={cellClass} aria-hidden="true" />;
+                    }
+
                     return (
-                      <div
-                        key={di}
-                        title={cellTitle(date, secs)}
+                      <button
+                        key={key}
+                        type="button"
+                        title={title}
+                        aria-label={`${title}${key === todayKey ? ' · Today' : ''}`}
+                        aria-pressed={selectedKey === key}
+                        aria-current={key === todayKey ? 'date' : undefined}
+                        data-activity-date={key}
+                        tabIndex={selectedKey === key ? 0 : -1}
+                        onClick={() => setSelectedKey(key)}
+                        onKeyDown={(event) => handleCellKeyDown(event, date)}
                         className={cn(
-                          'size-3 rounded-[3px] ring-1 ring-inset ring-black/5 dark:ring-white/5',
-                          inYear ? LEVEL_CLASS[levelFor(secs)] : 'bg-transparent ring-transparent',
-                          key === todayKey && 'ring-2 ring-primary'
+                          cellClass,
+                          'cursor-pointer touch-manipulation border-0 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1'
                         )}
                       />
                     );
@@ -172,8 +256,19 @@ export function CalendarHeatmap({ sessions }) {
           </div>
         </div>
 
+        <motion.p
+          key={selectedKey}
+          className="text-sm text-muted-foreground"
+          initial={shouldReduceMotion ? false : { opacity: 0, y: -2 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={shouldReduceMotion ? { duration: 0 } : { duration: 0.18 }}
+          aria-live="polite"
+        >
+          <span className="font-medium text-foreground">Selected day:</span> {selectedLabel}
+        </motion.p>
+
         {/* Legend */}
-        <div className="flex items-center gap-1.5 self-end text-[10px] text-muted-foreground">
+        <div className="flex items-center gap-1.5 self-end text-[10px] text-muted-foreground" aria-hidden="true">
           <span>Less</span>
           {LEVEL_CLASS.map((c, i) => (
             <span
@@ -183,7 +278,34 @@ export function CalendarHeatmap({ sessions }) {
           ))}
           <span>More</span>
         </div>
+
+        <details className="text-xs text-muted-foreground">
+          <summary className="w-fit cursor-pointer rounded-sm font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            Accessible monthly summary
+          </summary>
+          <div className="mt-2 max-h-48 overflow-auto rounded-md border">
+            <table className="w-full text-left tabular-nums">
+              <caption className="sr-only">Study activity by month for {year}</caption>
+              <thead className="sticky top-0 bg-background">
+                <tr>
+                  <th scope="col" className="px-2 py-1">Month</th>
+                  <th scope="col" className="px-2 py-1">Study time</th>
+                  <th scope="col" className="px-2 py-1 text-right">Active days</th>
+                </tr>
+              </thead>
+              <tbody>
+                {monthlySummary.map((month) => (
+                  <tr key={month.name} className="border-t">
+                    <th scope="row" className="px-2 py-1 font-medium text-foreground">{month.name}</th>
+                    <td className="px-2 py-1">{formatDuration(month.seconds)}</td>
+                    <td className="px-2 py-1 text-right">{month.activeDays}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </details>
       </CardContent>
     </Card>
   );
-}
+});

@@ -7,8 +7,8 @@
 :root {
   --radius: 0.75rem;
 
-  /* Daily background photo (set from JS, cycles through /bg/1..7.jpg) */
-  --bg-image: url('/bg/1.jpg');
+  /* Single permanent background image */
+  --bg-image: url('/bg/7.jpg');
 
   /* Rich, warm, appealing cream background system */
   --background: oklch(0.978 0.012 85); /* Warm Alabaster Cream (#faf7f2) */
@@ -20,7 +20,7 @@
   --popover: oklch(0.998 0.003 85);
   --popover-foreground: oklch(0.24 0.02 50);
 
-  --primary: oklch(0.52 0.22 25);       /* Vibrant Crimson Red (#d91424) */
+  --primary: oklch(0.62 0.17 22);       /* Soft coral crimson */
   --primary-foreground: oklch(0.99 0 0);
 
   --secondary: oklch(0.945 0.015 85);    /* Soft Linen Cream (#f4efe5) */
@@ -40,9 +40,9 @@
 
   --border: oklch(0.90 0.015 85);       /* Soft Warm Linen Border (#e6ded0) */
   --input: oklch(0.90 0.015 85);
-  --ring: oklch(0.52 0.22 25);
+  --ring: oklch(0.62 0.17 22);
 
-  --chart-1: oklch(0.52 0.22 25);  /* Crimson Red */
+  --chart-1: oklch(0.62 0.17 22);  /* Soft coral crimson */
   --chart-2: oklch(0.58 0.16 184); /* Warm Teal */
   --chart-3: oklch(0.68 0.18 70);  /* Amber Gold */
   --chart-4: oklch(0.55 0.2 300);  /* Deep Purple */
@@ -60,7 +60,7 @@
   --popover: oklch(0.225 0.01 60);
   --popover-foreground: oklch(0.94 0.008 85);
 
-  --primary: oklch(0.62 0.22 25);        /* Brighter crimson for dark bg */
+  --primary: oklch(0.68 0.16 22);        /* Soft coral crimson for dark bg */
   --primary-foreground: oklch(0.99 0 0);
 
   --secondary: oklch(0.28 0.012 60);     /* Muted warm charcoal */
@@ -80,9 +80,9 @@
 
   --border: oklch(0.32 0.012 60);        /* Warm charcoal border */
   --input: oklch(0.34 0.012 60);
-  --ring: oklch(0.62 0.22 25);
+  --ring: oklch(0.68 0.16 22);
 
-  --chart-1: oklch(0.62 0.22 25);   /* Crimson Red */
+  --chart-1: oklch(0.68 0.16 22);   /* Soft coral crimson */
   --chart-2: oklch(0.66 0.15 184);  /* Warm Teal */
   --chart-3: oklch(0.74 0.17 70);   /* Amber Gold */
   --chart-4: oklch(0.64 0.19 300);  /* Deep Purple */
@@ -146,8 +146,8 @@
        frosted-glass panels and text stay legible. */
     background-image:
       linear-gradient(
-        color-mix(in srgb, var(--background) 74%, transparent),
-        color-mix(in srgb, var(--background) 74%, transparent)
+        color-mix(in srgb, var(--background) 80%, transparent),
+        color-mix(in srgb, var(--background) 80%, transparent)
       ),
       var(--bg-image);
     background-size: cover;
@@ -162,11 +162,11 @@
   }
 
   .dark body {
-    /* Darker photo works with light text, so let more of it show through. */
+    /* Keep the photo subdued behind light text and glass panels. */
     background-image:
       linear-gradient(
-        color-mix(in srgb, var(--background) 45%, transparent),
-        color-mix(in srgb, var(--background) 45%, transparent)
+        color-mix(in srgb, var(--background) 70%, transparent),
+        color-mix(in srgb, var(--background) 70%, transparent)
       ),
       var(--bg-image);
   }
@@ -262,4 +262,283 @@
   pointer-events: none;
   -webkit-mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.65), transparent 72%);
   mask-image: linear-gradient(to bottom, rgba(0, 0, 0, 0.65), transparent 72%);
+}
+
+/* Mobile, installed-app, and keyboard usability */
+html,
+body,
+#root {
+  min-height: 100%;
+}
+
+.activity-scroll {
+  scrollbar-gutter: stable;
+  overscroll-behavior-inline: contain;
+}
+
+@media (hover: none), (pointer: coarse), (max-width: 640px) {
+  body {
+    background-attachment: scroll;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Smooth document scrolling without hijacking wheel or touch input. */
+html {
+  scroll-padding-top: 1rem;
+  scrollbar-gutter: stable;
+}
+
+body {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html {
+    scroll-behavior: smooth;
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Glossy crimson action buttons                                      */
+/* ------------------------------------------------------------------ */
+.glossy-button:not(.glossy-button--link) {
+  --glossy-light: #d8dde1;
+  --glossy-mid: #858d94;
+  --glossy-base: #4b535a;
+  --glossy-deep: #171c20;
+  --glossy-glow: #7f8991;
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border: 3px solid color-mix(in srgb, var(--foreground) 72%, black);
+  color: white !important;
+  background:
+    radial-gradient(110% 85% at 50% -14%, rgba(255, 255, 255, 0.9), transparent 52%),
+    linear-gradient(
+      180deg,
+      var(--glossy-light) 0%,
+      var(--glossy-mid) 28%,
+      var(--glossy-base) 57%,
+      var(--glossy-deep) 100%
+    );
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.16),
+    0 5px 0 color-mix(in srgb, var(--glossy-deep) 82%, black),
+    0 9px 18px -4px color-mix(in srgb, var(--glossy-glow) 48%, transparent),
+    inset 0 2px 2px rgba(255, 255, 255, 0.72),
+    inset 0 -5px 3px rgba(255, 255, 255, 0.62);
+  text-shadow: 0 1px 2px rgba(30, 0, 4, 0.75);
+}
+
+.glossy-button:not(.glossy-button--link)::before {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 3px 9% 48%;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.06));
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.glossy-button:not(.glossy-button--link)::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  right: 8%;
+  bottom: 2px;
+  left: 8%;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  filter: blur(0.4px);
+  pointer-events: none;
+}
+
+.glossy-button--outline {
+  --glossy-light: #8a8082;
+  --glossy-mid: #55494c;
+  --glossy-base: #352c2f;
+  --glossy-deep: #151113;
+  --glossy-glow: #2d2527;
+}
+
+.glossy-button--secondary,
+.glossy-button--ghost {
+  --glossy-light: #766b6d;
+  --glossy-mid: #493e41;
+  --glossy-base: #2d2528;
+  --glossy-deep: #110e0f;
+  --glossy-glow: #241d1f;
+}
+
+.glossy-button--success {
+  --glossy-light: #d2d8da;
+  --glossy-mid: #7f898d;
+  --glossy-base: #485257;
+  --glossy-deep: #171c1f;
+  --glossy-glow: #778287;
+}
+
+.glossy-button--destructive {
+  --glossy-light: #a49a9c;
+  --glossy-mid: #615659;
+  --glossy-base: #393033;
+  --glossy-deep: #120f10;
+  --glossy-glow: #312a2c;
+}
+
+.glossy-button:not(.glossy-button--link):hover {
+  filter: brightness(1.1) saturate(1.08);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.22),
+    0 6px 0 color-mix(in srgb, var(--glossy-deep) 84%, black),
+    0 12px 24px -5px color-mix(in srgb, var(--glossy-glow) 65%, transparent),
+    inset 0 2px 2px rgba(255, 255, 255, 0.78),
+    inset 0 -5px 3px rgba(255, 255, 255, 0.7);
+}
+
+.glossy-button:not(.glossy-button--link):active {
+  filter: brightness(0.98);
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.14),
+    0 2px 0 color-mix(in srgb, var(--glossy-deep) 88%, black),
+    0 5px 12px -4px color-mix(in srgb, var(--glossy-glow) 48%, transparent),
+    inset 0 2px 4px rgba(40, 0, 5, 0.42),
+    inset 0 -3px 2px rgba(255, 255, 255, 0.5);
+}
+
+.glossy-button:disabled {
+  filter: grayscale(0.35) saturate(0.65);
+}
+
+.glossy-button--link {
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--primary) !important;
+  text-shadow: none;
+}
+
+.glossy-segment-indicator,
+.glossy-menu-indicator {
+  border: 2px solid #161b1f;
+  background:
+    radial-gradient(105% 85% at 50% -12%, rgba(255, 255, 255, 0.9), transparent 50%),
+    linear-gradient(180deg, #d8dde1, #737c84 50%, #242b30);
+  box-shadow:
+    0 3px 0 #111519,
+    0 7px 14px -5px rgba(111, 121, 130, 0.55),
+    inset 0 2px 2px rgba(255, 255, 255, 0.72),
+    inset 0 -3px 2px rgba(255, 255, 255, 0.5);
+}
+
+/* Utility buttons keep the glass depth without competing with primary actions. */
+.glossy-button--outline::before,
+.glossy-button--secondary::before,
+.glossy-button--ghost::before {
+  opacity: 0.36 !important;
+}
+
+.glossy-button--outline::after,
+.glossy-button--secondary::after,
+.glossy-button--ghost::after {
+  opacity: 0.42;
+}
+
+/* Sleek neutral-glass refinement: subtle depth without the chrome/arcade look. */
+.glossy-button--primary {
+  --glass-surface: rgba(44, 48, 51, 0.9);
+  --glossy-light: #767e84;
+  --glossy-mid: #596166;
+  --glossy-base: #3d4449;
+  --glossy-deep: #2a3034;
+  --glossy-glow: #626b71;
+}
+
+.glossy-button--outline {
+  --glass-surface: rgba(27, 30, 32, 0.72);
+  --glossy-light: #5f666b;
+  --glossy-mid: #464c50;
+  --glossy-base: #30363a;
+  --glossy-deep: #22272a;
+  --glossy-glow: #464d52;
+}
+
+.glossy-button--secondary,
+.glossy-button--ghost,
+.glossy-button--success,
+.glossy-button--destructive {
+  --glass-surface: rgba(23, 25, 27, 0.68);
+  --glossy-light: #555c60;
+  --glossy-mid: #40464a;
+  --glossy-base: #2d3235;
+  --glossy-deep: #202427;
+  --glossy-glow: #3e4549;
+}
+
+.glossy-button:not(.glossy-button--link) {
+  border-width: 1px;
+  border-color: rgba(255, 255, 255, 0.24);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.035) 44%, rgba(0, 0, 0, 0.08)),
+    var(--glass-surface, rgba(29, 32, 34, 0.78));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.38),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.38),
+    0 5px 12px -4px rgba(0, 0, 0, 0.5),
+    0 8px 20px -10px color-mix(in srgb, var(--glossy-glow) 48%, transparent);
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.58);
+  backdrop-filter: blur(8px);
+}
+
+.glossy-button:not(.glossy-button--link)::before {
+  inset: 1px 10% 54%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.38), rgba(255, 255, 255, 0.02));
+  opacity: 0.3 !important;
+}
+
+.glossy-button:not(.glossy-button--link)::after {
+  display: none;
+}
+
+.glossy-button:not(.glossy-button--link):hover {
+  filter: brightness(1.08);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.46),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.35),
+    0 7px 16px -5px rgba(0, 0, 0, 0.55),
+    0 10px 24px -12px color-mix(in srgb, var(--glossy-glow) 60%, transparent);
+}
+
+.glossy-button:not(.glossy-button--link):active {
+  filter: brightness(0.96);
+  box-shadow:
+    inset 0 2px 4px rgba(0, 0, 0, 0.34),
+    inset 0 -1px 0 rgba(255, 255, 255, 0.16),
+    0 3px 8px -4px rgba(0, 0, 0, 0.55);
+}
+
+.glossy-segment-indicator,
+.glossy-menu-indicator {
+  border: 1px solid rgba(255, 255, 255, 0.26);
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.16), rgba(255, 255, 255, 0.035) 45%, rgba(0, 0, 0, 0.08)),
+    rgba(37, 40, 43, 0.9);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.38),
+    0 5px 12px -5px rgba(0, 0, 0, 0.55);
 }

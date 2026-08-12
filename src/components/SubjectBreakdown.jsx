@@ -1,5 +1,5 @@
 import React from 'react';
-import { motion } from 'framer-motion';
+import { motion, useReducedMotion } from 'framer-motion';
 
 import { Card, CardContent } from '@/components/ui/card';
 import { PieChartLogo } from '@/components/Icons';
@@ -13,7 +13,9 @@ const BAR_COLORS = [
   'bg-chart-5',
 ];
 
-export function SubjectBreakdown({ data }) {
+export const SubjectBreakdown = React.memo(function SubjectBreakdown({ data }) {
+  const shouldReduceMotion = useReducedMotion();
+
   return (
     <Card>
       <CardContent className="flex flex-col gap-4">
@@ -30,27 +32,42 @@ export function SubjectBreakdown({ data }) {
           </div>
         ) : (
           <div className="flex flex-col gap-3.5">
-            {data.map((item, i) => (
-              <div key={item.name} className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between text-sm">
-                  <span className="truncate font-medium">{item.name}</span>
-                  <span className="ml-2 shrink-0 text-muted-foreground">
-                    {formatDuration(item.value)} · {Math.round(item.pct * 100)}%
-                  </span>
+            {data.map((item, i) => {
+              const percent = Math.round(item.pct * 100);
+              return (
+                <div key={item.name} className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between text-sm">
+                    <span className="truncate font-medium">{item.name}</span>
+                    <span className="ml-2 shrink-0 text-muted-foreground">
+                      {formatDuration(item.value)} · {percent}%
+                    </span>
+                  </div>
+                  <div
+                    className="h-2.5 w-full overflow-hidden rounded-full bg-muted"
+                    role="progressbar"
+                    aria-label={`${item.name}: ${formatDuration(item.value)}`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={percent}
+                    aria-valuetext={`${percent}% of subject study time`}
+                  >
+                    <motion.div
+                      className={`h-full rounded-full ${BAR_COLORS[i % BAR_COLORS.length]}`}
+                      initial={shouldReduceMotion ? false : { width: 0 }}
+                      animate={{ width: `${item.pct * 100}%` }}
+                      transition={
+                        shouldReduceMotion
+                          ? { duration: 0 }
+                          : { type: 'spring', stiffness: 120, damping: 20 }
+                      }
+                    />
+                  </div>
                 </div>
-                <div className="h-2.5 w-full overflow-hidden rounded-full bg-muted">
-                  <motion.div
-                    className={`h-full rounded-full ${BAR_COLORS[i % BAR_COLORS.length]}`}
-                    initial={{ width: 0 }}
-                    animate={{ width: `${item.pct * 100}%` }}
-                    transition={{ type: 'spring', stiffness: 120, damping: 20 }}
-                  />
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </CardContent>
     </Card>
   );
-}
+});

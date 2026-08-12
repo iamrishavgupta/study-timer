@@ -78,6 +78,13 @@ export function StopwatchDevice({
 
   return (
     <div className={cn('relative select-none w-full max-w-[280px] aspect-[240/260]', className)}>
+      <output
+        className="sr-only"
+        role="timer"
+        aria-label={`${running ? 'Running' : 'Paused'} timer, ${display}`}
+      >
+        {display}
+      </output>
       <svg
         viewBox="0 0 240 260"
         className="w-full h-full"
@@ -132,6 +139,7 @@ export function StopwatchDevice({
           aria-label="Reset stopwatch"
         >
           <title>Reset Stopwatch</title>
+          <rect x="-22" y="-22" width="44" height="44" fill="transparent" />
           <rect x="-11" y="-16" width="22" height="26" rx="4" fill="url(#btnMetallic)" stroke="#555" strokeWidth="0.8" />
           <rect x="-9" y="-14" width="18" height="5" rx="2" fill="rgba(255,255,255,0.15)" />
         </g>
@@ -147,6 +155,7 @@ export function StopwatchDevice({
           aria-label={running ? 'Pause stopwatch' : 'Start stopwatch'}
         >
           <title>{running ? 'Pause Stopwatch' : 'Start Stopwatch'}</title>
+          <rect x="-22" y="-22" width="44" height="44" fill="transparent" />
           <rect x="-11" y="-16" width="22" height="26" rx="4" fill="url(#btnMetallic)" stroke="#555" strokeWidth="0.8" />
           <rect x="-9" y="-14" width="18" height="5" rx="2" fill="rgba(255,255,255,0.15)" />
         </g>

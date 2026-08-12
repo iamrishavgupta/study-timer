@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
   doc,
@@ -33,6 +33,7 @@ import {
   Upload,
   FileText,
   Trash2 as TrashIcon,
+  Menu,
 } from 'lucide-react';
 
 import { db } from './firebase';
@@ -60,6 +61,8 @@ import { SevenSegmentDisplay } from '@/components/SevenSegmentDisplay';
 import { WeeklyChart } from '@/components/WeeklyChart';
 import { SubjectBreakdown } from '@/components/SubjectBreakdown';
 import { CalendarHeatmap } from '@/components/CalendarHeatmap';
+import { useFeedback } from '@/components/feedback/FeedbackProvider';
+import { OnboardingDialog } from '@/components/onboarding/OnboardingDialog';
 import {
   StopwatchLogo,
   TrendingUpLogo,
@@ -238,11 +241,20 @@ function App() {
     reauthenticateAccount,
     deleteAccount,
   } = useAuth();
+  const {
+    confirm: confirmAction,
+    prompt: promptAction,
+    error: alert,
+    success: showSuccess,
+    warning: showWarning,
+  } = useFeedback();
   const [dataLoaded, setDataLoaded] = useState(false);
+  const [showOnboarding, setShowOnboarding] = useState(false);
   const [loadedUserId, setLoadedUserId] = useState(null);
   const [dataLoadError, setDataLoadError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [syncStatus, setSyncStatus] = useState('saved');
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [time, setTime] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
@@ -296,7 +308,28 @@ function App() {
   const ownsTimerLeaseRef = useRef(false);
   const remoteTimerLeaseRef = useRef(null);
   const importInputRef = useRef(null);
+  const mobileMenuRef = useRef(null);
   const audioRef = useRef(new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSwFJHfH8N2QQAoUXrTp66hVFApGn+DyvmwhBSyBzvLYiTcIGWi77eefTRAMUKfj8LZjHAY4ktfyzHksBSR3x/DdkEAKFF606+uoVRQKRp/g8r5sIQUsgc7y2Ik3CBlou+3nn00QDFA='));
+
+  useEffect(() => {
+    if (!mobileMenuOpen) return undefined;
+
+    const closeOnOutsideClick = (event) => {
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(event.target)) {
+        setMobileMenuOpen(false);
+      }
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setMobileMenuOpen(false);
+    };
+
+    document.addEventListener('pointerdown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [mobileMenuOpen]);
 
   const syncSessionsFromRemote = useCallback((rawSessions) => {
     const raw = Array.isArray(rawSessions) ? rawSessions : [];
@@ -316,6 +349,7 @@ function App() {
   useEffect(() => {
     if (!user) {
       setDataLoaded(false);
+      setShowOnboarding(false);
       setLoadedUserId(null);
       setDataLoadError('');
       return;
@@ -332,6 +366,7 @@ function App() {
         if (cancelled) return;
 
         if (snap.exists()) {
+          setShowOnboarding(false);
           const d = snap.data();
           const legacySessions = Array.isArray(d.sessions) ? d.sessions : [];
           legacySessionsRef.current = legacySessions;
@@ -489,6 +524,7 @@ function App() {
             const storedSessions = await migrateLegacySessions(db, user.uid, []);
             if (cancelled) return;
             syncSessionsFromRemote(storedSessions);
+            setShowOnboarding(storedSessions.length === 0);
           } catch (migrationError) {
             console.error('Could not initialize session storage:', migrationError);
             syncSessionsFromRemote([]);
@@ -741,7 +777,7 @@ function App() {
       ) {
         ownsTimerLeaseRef.current = false;
         setIsRunning(false);
-        alert('This timer was paused because it was started in another tab or device.');
+        showWarning('This timer was paused because it was started in another tab or device.');
       }
 
       if (
@@ -768,7 +804,7 @@ function App() {
       }
     });
     return () => unsub();
-  }, [user, dataLoaded]);
+  }, [user, dataLoaded, showWarning]);
 
   useEffect(() => {
     if (!user || !dataLoaded) return;
@@ -969,11 +1005,13 @@ function App() {
     const key = dateKey(new Date());
     const affectedSessions = sessions.filter((s) => dateKey(s.timestamp) === key);
     if (affectedSessions.length === 0) return;
-    if (
-      window.confirm(
-        `Delete today's ${affectedSessions.length} saved session(s)? This clears today's stats and can't be undone.`
-      )
-    ) {
+    const confirmed = await confirmAction({
+      title: "Delete today's sessions?",
+      message: `Delete today's ${affectedSessions.length} saved session(s)? This clears today's stats and can't be undone.`,
+      confirmLabel: 'Delete sessions',
+      destructive: true,
+    });
+    if (confirmed) {
       await deleteCapturedSessions(
         affectedSessions.map((session) => session.id),
         'Failed to delete today sessions:'
@@ -985,11 +1023,13 @@ function App() {
     const key = getWeekKey(new Date());
     const affectedSessions = sessions.filter((s) => getWeekKey(s.timestamp) === key);
     if (affectedSessions.length === 0) return;
-    if (
-      window.confirm(
-        `Delete this week's ${affectedSessions.length} saved session(s)? This clears this week's stats and can't be undone.`
-      )
-    ) {
+    const confirmed = await confirmAction({
+      title: "Delete this week's sessions?",
+      message: `Delete this week's ${affectedSessions.length} saved session(s)? This clears this week's stats and can't be undone.`,
+      confirmLabel: 'Delete sessions',
+      destructive: true,
+    });
+    if (confirmed) {
       await deleteCapturedSessions(
         affectedSessions.map((session) => session.id),
         'Failed to delete week sessions:'
@@ -1001,11 +1041,13 @@ function App() {
     const key = monthKey(new Date());
     const affectedSessions = sessions.filter((s) => monthKey(s.timestamp) === key);
     if (affectedSessions.length === 0) return;
-    if (
-      window.confirm(
-        `Delete this month's ${affectedSessions.length} saved session(s)? This clears this month's stats and can't be undone.`
-      )
-    ) {
+    const confirmed = await confirmAction({
+      title: "Delete this month's sessions?",
+      message: `Delete this month's ${affectedSessions.length} saved session(s)? This clears this month's stats and can't be undone.`,
+      confirmLabel: 'Delete sessions',
+      destructive: true,
+    });
+    if (confirmed) {
       await deleteCapturedSessions(
         affectedSessions.map((session) => session.id),
         'Failed to delete month sessions:'
@@ -1015,11 +1057,13 @@ function App() {
 
   const handleResetTotal = async () => {
     if (sessions.length === 0 && baselineTotal === 0) return;
-    if (
-      window.confirm(
-        `⚠️ WARNING: Delete ALL ${sessions.length} saved session(s) and reset your lifetime total? This wipes your entire study history and cannot be undone.`
-      )
-    ) {
+    const confirmed = await confirmAction({
+      title: 'Delete all study history?',
+      message: `Delete all ${sessions.length} saved session(s) and reset your lifetime total? This wipes your entire study history and cannot be undone.`,
+      confirmLabel: 'Delete everything',
+      destructive: true,
+    });
+    if (confirmed) {
       const deleted = await deleteCapturedSessions(
         sessions.map((session) => session.id),
         'Failed to clear study history:',
@@ -1115,13 +1159,12 @@ function App() {
           throw new Error('the lifetime baseline is invalid');
         }
 
-        if (
-          !window.confirm(
-            `Import ${valid.length} session(s)? They'll be merged with your existing history (duplicates by id are skipped).`
-          )
-        ) {
-          return;
-        }
+        const confirmed = await confirmAction({
+          title: 'Import backup?',
+          message: `Import ${valid.length} session(s)? They will be merged with your existing history; duplicates by ID are skipped.`,
+          confirmLabel: 'Import sessions',
+        });
+        if (!confirmed) return;
 
         let addedCount = 0;
         await mutateSessionsTransaction(
@@ -1168,7 +1211,7 @@ function App() {
           setBaselineTotal((previous) => Math.max(previous, data.baselineTotal));
         }
 
-        alert(
+        showSuccess(
           `Imported ${addedCount} session(s). ${valid.length - addedCount} duplicate(s) were skipped.`
         );
       } catch (err) {
@@ -1246,20 +1289,40 @@ function App() {
   };
 
   const handleDeleteAccount = async () => {
-    if (
-      !window.confirm(
-        '⚠️ Permanently delete your account and ALL study data? This cannot be undone.'
-      )
-    ) {
-      return;
-    }
-    if (window.prompt('Type DELETE to confirm.') !== 'DELETE') return;
+    const confirmed = await confirmAction({
+      title: 'Permanently delete account?',
+      message: 'This permanently deletes your account and all study data. This cannot be undone.',
+      confirmLabel: 'Continue',
+      destructive: true,
+    });
+    if (!confirmed) return;
+
+    const typedConfirmation = await promptAction({
+      title: 'Confirm account deletion',
+      message: 'Type DELETE exactly to continue.',
+      inputLabel: 'Confirmation text',
+      placeholder: 'DELETE',
+      required: true,
+      validate: (value) => value === 'DELETE' || 'Type DELETE exactly.',
+      confirmLabel: 'Verify',
+      destructive: true,
+    });
+    if (typedConfirmation !== 'DELETE') return;
 
     const usesPassword = user.providerData.some(
       (provider) => provider.providerId === 'password'
     );
     const password = usesPassword
-      ? window.prompt('Enter your password to confirm account deletion.')
+      ? await promptAction({
+          title: 'Verify your identity',
+          message: 'Enter your password before any account data is removed.',
+          inputLabel: 'Password',
+          type: 'password',
+          autoComplete: 'current-password',
+          required: true,
+          confirmLabel: 'Delete account',
+          destructive: true,
+        })
       : undefined;
     if (usesPassword && !password) return;
 
@@ -1441,13 +1504,19 @@ function App() {
 
   const deleteSession = async (id) => {
     const session = sessions.find((item) => sessionIdKey(item.id) === sessionIdKey(id));
-    const label = session?.name ? `"${session.name}"` : 'this session';
-    if (!window.confirm(`Delete ${label}? This action cannot be undone.`)) return;
+    const label = session?.name ? `“${session.name}”` : 'this session';
+    const confirmed = await confirmAction({
+      title: 'Delete study session?',
+      message: `Delete ${label}? This action cannot be undone.`,
+      confirmLabel: 'Delete session',
+      destructive: true,
+    });
+    if (!confirmed) return;
 
     await deleteCapturedSessions([id], 'Failed to delete session:');
   };
 
-  // Keyboard shortcuts: Space = start/pause, R = reset, F = focus, Esc = exit focus.
+  // Keyboard shortcuts: Space = start/pause, Shift+R = reset, F = focus, Esc = exit focus.
   useEffect(() => {
     if (!user) return;
 
@@ -1463,7 +1532,7 @@ function App() {
         e.preventDefault();
         if (isRunning) handlePause();
         else handleStart();
-      } else if (key === 'r') {
+      } else if (key === 'r' && e.shiftKey) {
         e.preventDefault();
         handleReset();
       } else if (key === 'f') {
@@ -1520,50 +1589,74 @@ function App() {
     }
   };
 
-  // Analytics derived from saved sessions
-  const weeklyData = getWeeklyData(sessions);
-  const streak = getStreak(sessions);
-  const subjectBreakdown = getSubjectBreakdown(sessions);
-  const uniqueSubjects = getUniqueSubjects(sessions);
-  // Search + filter + sort applied to the session history.
-  const hasUntagged = sessions.some((s) => !s.subject || !s.subject.trim());
-  const subjectFilterOptions = [...uniqueSubjects, ...(hasUntagged ? ['Untagged'] : [])];
-  const sessionSorters = {
-    newest: (a, b) => new Date(b.timestamp) - new Date(a.timestamp),
-    oldest: (a, b) => new Date(a.timestamp) - new Date(b.timestamp),
-    longest: (a, b) => (b.duration || 0) - (a.duration || 0),
-    shortest: (a, b) => (a.duration || 0) - (b.duration || 0),
-    name: (a, b) => (a.name || '').localeCompare(b.name || ''),
-  };
+  // Analytics derived from saved sessions. Memoizing these keeps a one-second
+  // timer tick from rescanning the entire history and re-rendering every chart.
+  const {
+    weeklyData,
+    streak,
+    subjectBreakdown,
+    uniqueSubjects,
+    hasUntagged,
+  } = useMemo(() => ({
+    weeklyData: getWeeklyData(sessions),
+    streak: getStreak(sessions),
+    subjectBreakdown: getSubjectBreakdown(sessions),
+    uniqueSubjects: getUniqueSubjects(sessions),
+    hasUntagged: sessions.some((session) => !session.subject || !session.subject.trim()),
+  }), [sessions]);
+
+  const subjectFilterOptions = useMemo(
+    () => [...uniqueSubjects, ...(hasUntagged ? ['Untagged'] : [])],
+    [hasUntagged, uniqueSubjects]
+  );
+
   const query = sessionQuery.trim().toLowerCase();
-  const filteredSessions = sessions
-    .filter((s) => {
-      const subject = (s.subject && s.subject.trim()) || 'Untagged';
-      const matchesQuery =
-        !query ||
-        (s.name || '').toLowerCase().includes(query) ||
-        subject.toLowerCase().includes(query);
-      const matchesSubject =
-        sessionSubjectFilter === 'all' || subject === sessionSubjectFilter;
-      return matchesQuery && matchesSubject;
-    })
-    .sort(sessionSorters[sessionSort] || sessionSorters.newest);
+  const filteredSessions = useMemo(() => {
+    const sessionSorters = {
+      newest: (a, b) => new Date(b.timestamp) - new Date(a.timestamp),
+      oldest: (a, b) => new Date(a.timestamp) - new Date(b.timestamp),
+      longest: (a, b) => (b.duration || 0) - (a.duration || 0),
+      shortest: (a, b) => (a.duration || 0) - (b.duration || 0),
+      name: (a, b) => (a.name || '').localeCompare(b.name || ''),
+    };
+    return sessions
+      .filter((session) => {
+        const subject = (session.subject && session.subject.trim()) || 'Untagged';
+        const matchesQuery =
+          !query ||
+          (session.name || '').toLowerCase().includes(query) ||
+          subject.toLowerCase().includes(query);
+        const matchesSubject =
+          sessionSubjectFilter === 'all' || subject === sessionSubjectFilter;
+        return matchesQuery && matchesSubject;
+      })
+      .sort(sessionSorters[sessionSort] || sessionSorters.newest);
+  }, [query, sessionSort, sessionSubjectFilter, sessions]);
+
   const filtersActive =
     query !== '' || sessionSubjectFilter !== 'all' || sessionSort !== 'newest';
-  const visibleSessions = showAllSessions
-    ? filteredSessions
-    : filteredSessions.slice(0, SESSIONS_PREVIEW);
+  const visibleSessions = useMemo(
+    () => showAllSessions ? filteredSessions : filteredSessions.slice(0, SESSIONS_PREVIEW),
+    [filteredSessions, showAllSessions]
+  );
 
   // Single source of truth: period totals come from saved sessions, plus the
   // current unsaved study time (stopwatch elapsed or Pomodoro focus only).
-  // clockTick is referenced so these recompute on the periodic timer.
-  void clockTick;
-  const statNow = new Date();
+  const savedStats = useMemo(() => {
+    void clockTick;
+    const now = new Date();
+    return {
+      today: sumTodaySessions(sessions, now),
+      week: sumWeekSessions(sessions, now),
+      month: sumMonthSessions(sessions, now),
+      total: sumAllSessions(sessions),
+    };
+  }, [clockTick, sessions]);
   const activeStudyTime = isPomodoroMode ? pomodoroFocusElapsed : time;
-  const todayTime = sumTodaySessions(sessions, statNow) + activeStudyTime;
-  const weekTime = sumWeekSessions(sessions, statNow) + activeStudyTime;
-  const monthTime = sumMonthSessions(sessions, statNow) + activeStudyTime;
-  const totalTime = sumAllSessions(sessions) + activeStudyTime + baselineTotal;
+  const todayTime = savedStats.today + activeStudyTime;
+  const weekTime = savedStats.week + activeStudyTime;
+  const monthTime = savedStats.month + activeStudyTime;
+  const totalTime = savedStats.total + activeStudyTime + baselineTotal;
 
   const goalProgress = dailyGoal > 0 ? todayTime / dailyGoal : 0;
   const goalReached = goalProgress >= 1;
@@ -1574,8 +1667,12 @@ function App() {
   // Firestore document is still loading.
   if (authLoading) {
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
-        <Loader2 className="mr-2 size-5 animate-spin" />
+      <div
+        className="flex min-h-screen items-center justify-center bg-background text-muted-foreground"
+        role="status"
+        aria-label="Loading authentication"
+      >
+        <Loader2 className="mr-2 size-5 animate-spin" aria-hidden="true" />
         Loading…
       </div>
     );
@@ -1598,8 +1695,12 @@ function App() {
     }
 
     return (
-      <div className="flex min-h-screen items-center justify-center bg-background text-muted-foreground">
-        <Loader2 className="mr-2 size-5 animate-spin" />
+      <div
+        className="flex min-h-screen items-center justify-center bg-background text-muted-foreground"
+        role="status"
+        aria-label="Loading saved study data"
+      >
+        <Loader2 className="mr-2 size-5 animate-spin" aria-hidden="true" />
         Loading saved study data…
       </div>
     );
@@ -1629,6 +1730,13 @@ function App() {
           </div>
         )}
 
+        <output
+          className="sr-only"
+          role="timer"
+          aria-label={`${isPomodoroMode ? (isBreak ? 'Pomodoro break' : 'Pomodoro focus') : 'Stopwatch'} ${isRunning ? 'running' : 'paused'}, ${formatDeviceTime(isPomodoroMode ? pomodoroTime : time)}`}
+        >
+          {formatDeviceTime(isPomodoroMode ? pomodoroTime : time)}
+        </output>
         <motion.div
           animate={{ scale: isRunning ? [1, 1.01, 1] : 1 }}
           transition={{ duration: 2, repeat: Infinity }}
@@ -1663,7 +1771,7 @@ function App() {
           </div>
         </motion.div>
 
-        <div className="mt-10 flex items-center gap-3">
+        <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
           {!isRunning ? (
             <Button size="lg" onClick={handleStart}>
               <Play className="fill-current" /> Start
@@ -1683,75 +1791,147 @@ function App() {
 
   return (
     <div className="relative min-h-screen overflow-x-hidden text-foreground">
-      {/* Ambient tint over the background photo */}
+      <OnboardingDialog eligible={showOnboarding} userId={user.uid} />
       <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
         <div className="absolute -top-48 left-1/2 size-[44rem] -translate-x-1/2 rounded-full bg-amber-200/15 blur-[140px]" />
         <div className="absolute bottom-0 right-0 size-[32rem] rounded-full bg-rose-200/10 blur-[150px]" />
       </div>
 
-      <div className="mx-auto max-w-4xl px-4 py-8 sm:px-6">
+      <motion.main
+        className="mx-auto max-w-4xl px-4 py-8 sm:px-6"
+        initial={{ opacity: 0 }}
+        animate={{ opacity: 1 }}
+        transition={{ duration: 0.35, ease: 'easeOut' }}
+      >
         {/* Header */}
-        <header className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex size-11 shrink-0 items-center justify-center rounded-xl bg-primary/10 ring-1 ring-primary/20">
-              <StopwatchLogo className="size-7" />
+        <motion.header
+          className="relative z-40 mb-8 flex items-center justify-between gap-3"
+          initial={{ opacity: 0, y: -14 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ type: 'spring', stiffness: 180, damping: 22 }}
+        >
+          <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 ring-1 ring-primary/20 sm:size-11">
+              <StopwatchLogo className="size-6 sm:size-7" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-brand text-2xl font-bold leading-tight tracking-tight text-foreground sm:text-3xl">
+              <h1 className="font-brand truncate text-xl font-bold leading-tight tracking-tight text-foreground sm:text-3xl">
                 Study Stopwatch
               </h1>
-              <p className="font-brand truncate text-base font-bold leading-snug text-muted-foreground">
+              <p className="font-brand truncate text-[11px] font-bold leading-snug text-muted-foreground sm:text-base">
                 Stay focused. Track every minute.
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 sm:self-auto">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             {streak > 0 && (
               <div
                 className="flex items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-sm font-semibold"
                 title={`${streak} day study streak`}
+                aria-label={`${streak} day study streak`}
               >
                 <Flame className="size-4 text-amber-500" />
                 {streak}
               </div>
             )}
-            <span
-              role="status"
-              aria-live="polite"
-              className={`text-xs ${
-                syncStatus === 'error'
-                  ? 'text-destructive'
-                  : 'text-muted-foreground'
-              }`}
-              title={
-                syncStatus === 'error'
-                  ? 'Some changes could not be synchronized'
-                  : undefined
-              }
+
+            {/* Universal hamburger menu */}
+            <div ref={mobileMenuRef} className="relative shrink-0">
+            <Button
+              variant="outline"
+              size="icon"
+              type="button"
+              aria-label={mobileMenuOpen ? 'Close account menu' : 'Open account menu'}
+              aria-expanded={mobileMenuOpen}
+              aria-controls="mobile-header-menu"
+              onClick={() => setMobileMenuOpen((open) => !open)}
             >
-              {syncStatus === 'saving'
-                ? 'Saving…'
-                : syncStatus === 'error'
-                  ? 'Sync failed'
-                  : 'Saved'}
-            </span>
-            <div
-              title={user.email}
-              className="flex size-9 items-center justify-center rounded-full border bg-muted text-sm font-semibold uppercase text-foreground"
-            >
-              {user.email?.[0] ?? 'U'}
-            </div>
-            <ModeToggle />
-            <Button variant="outline" size="sm" onClick={logout} className="gap-2">
-              <LogOut className="size-4" />
-              <span className="hidden sm:inline">Log out</span>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.span
+                  key={mobileMenuOpen ? 'close' : 'menu'}
+                  initial={{ opacity: 0, rotate: -45, scale: 0.75 }}
+                  animate={{ opacity: 1, rotate: 0, scale: 1 }}
+                  exit={{ opacity: 0, rotate: 45, scale: 0.75 }}
+                  transition={{ duration: 0.15 }}
+                >
+                  {mobileMenuOpen ? <X className="size-5" /> : <Menu className="size-5" />}
+                </motion.span>
+              </AnimatePresence>
             </Button>
+
+            <AnimatePresence>
+              {mobileMenuOpen && (
+                <motion.nav
+                  id="mobile-header-menu"
+                  aria-label="Account and application options"
+                  initial={{ opacity: 0, y: -10, scale: 0.96 }}
+                  animate={{ opacity: 1, y: 0, scale: 1 }}
+                  exit={{ opacity: 0, y: -8, scale: 0.97 }}
+                  transition={{ type: 'spring', stiffness: 360, damping: 28 }}
+                  style={{ transformOrigin: 'top right' }}
+                  className="absolute right-0 top-[calc(100%+0.75rem)] z-50 w-[min(19rem,calc(100vw-2rem))] rounded-2xl border border-border/70 bg-card/95 p-3 shadow-2xl backdrop-blur-xl"
+                >
+                  <div className="flex min-w-0 items-center gap-3 rounded-xl bg-muted/60 p-3">
+                    <div className="flex size-10 shrink-0 items-center justify-center rounded-full border bg-background text-sm font-bold uppercase">
+                      {user.email?.[0] ?? 'U'}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium text-muted-foreground">Signed in as</p>
+                      <p className="truncate text-sm font-semibold" title={user.email}>
+                        {user.email || 'Account'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between rounded-xl border bg-background/50 p-3">
+                    <div>
+                      <p className="text-sm font-semibold">Cloud synchronization</p>
+                      <p className="text-xs text-muted-foreground">Your saved study data</p>
+                    </div>
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      className={`text-sm font-bold ${
+                        syncStatus === 'error' ? 'text-destructive' : 'text-foreground'
+                      }`}
+                    >
+                      {syncStatus === 'saving'
+                        ? 'Saving…'
+                        : syncStatus === 'error'
+                          ? 'Sync failed'
+                          : 'Saved'}
+                    </p>
+                  </div>
+
+                  <div className="mt-2 flex items-center justify-between rounded-xl border bg-background/50 p-2 pl-3">
+                    <div>
+                      <p className="text-sm font-semibold">Appearance</p>
+                      <p className="text-xs text-muted-foreground">Switch light or dark mode</p>
+                    </div>
+                    <ModeToggle onToggle={() => setMobileMenuOpen(false)} />
+                  </div>
+
+                  <Button
+                    variant="outline"
+                    className="mt-3 w-full"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      logout();
+                    }}
+                  >
+                    <LogOut className="size-4" />
+                    Log out
+                  </Button>
+                </motion.nav>
+              )}
+            </AnimatePresence>
+            </div>
           </div>
-        </header>
+        </motion.header>
 
         {/* Stats */}
-        <div className="mb-6">
+        <Reveal className="relative z-20 mb-6">
           <PeriodStat
             items={[
               {
@@ -1789,32 +1969,55 @@ function App() {
               },
             ]}
           />
-        </div>
+        </Reveal>
 
         {/* Main timer */}
-        <Card className="mb-6 overflow-hidden">
+        <Reveal className="relative z-10 mb-6" delay={0.05}>
+          <Card className="overflow-hidden">
           <CardContent className="flex flex-col items-center gap-6 py-4">
             {/* Mode segmented control */}
-            <div className="inline-flex rounded-full bg-muted p-1">
+            <div className="inline-flex rounded-full bg-muted p-1" role="group" aria-label="Timer mode">
               <button
+                type="button"
+                aria-pressed={!isPomodoroMode}
                 onClick={() => isPomodoroMode && togglePomodoroMode()}
-                className={`relative flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                className={`relative isolate flex min-h-11 items-center rounded-full px-4 py-1.5 text-sm font-medium transition-colors duration-200 ${
                   !isPomodoroMode
-                    ? 'bg-background text-foreground shadow-sm'
+                    ? 'text-white'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Timer className="size-4" /> Stopwatch
+                {!isPomodoroMode && (
+                  <motion.span
+                    layoutId="timer-mode-indicator"
+                    className="glossy-segment-indicator absolute inset-0 -z-10 rounded-full"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  />
+                )}
+                <span className="flex items-center gap-1.5">
+                  <Timer className="size-4" /> Stopwatch
+                </span>
               </button>
               <button
+                type="button"
+                aria-pressed={isPomodoroMode}
                 onClick={() => !isPomodoroMode && togglePomodoroMode()}
-                className={`relative flex items-center gap-1.5 rounded-full px-4 py-1.5 text-sm font-medium transition-colors ${
+                className={`relative isolate flex min-h-11 items-center rounded-full px-4 py-1.5 text-sm font-medium transition-colors duration-200 ${
                   isPomodoroMode
-                    ? 'bg-background text-foreground shadow-sm'
+                    ? 'text-white'
                     : 'text-muted-foreground hover:text-foreground'
                 }`}
               >
-                <Target className="size-4" /> Pomodoro
+                {isPomodoroMode && (
+                  <motion.span
+                    layoutId="timer-mode-indicator"
+                    className="glossy-segment-indicator absolute inset-0 -z-10 rounded-full"
+                    transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                  />
+                )}
+                <span className="flex items-center gap-1.5">
+                  <Target className="size-4" /> Pomodoro
+                </span>
               </button>
             </div>
 
@@ -1863,7 +2066,15 @@ function App() {
                   <span className="text-xs text-muted-foreground">
                     Today · {formatDuration(todayTime)} / {dailyGoal / 3600}h
                   </span>
-                  <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-1.5 w-24 overflow-hidden rounded-full bg-muted"
+                    role="progressbar"
+                    aria-label="Daily study goal"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.min(100, Math.round(goalProgress * 100))}
+                    aria-valuetext={goalReached ? 'Daily goal reached' : `${Math.round(goalProgress * 100)}% complete`}
+                  >
                     <div
                       className={`h-full rounded-full ${goalReached ? 'bg-success' : 'bg-primary'}`}
                       style={{ width: `${Math.min(100, goalProgress * 100)}%` }}
@@ -1883,7 +2094,15 @@ function App() {
                   <span className="text-xs text-muted-foreground">
                     Week · {formatDuration(weekTime)} / {weeklyGoal / 3600}h
                   </span>
-                  <div className="h-1.5 w-24 overflow-hidden rounded-full bg-muted">
+                  <div
+                    className="h-1.5 w-24 overflow-hidden rounded-full bg-muted"
+                    role="progressbar"
+                    aria-label="Weekly study goal"
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={Math.min(100, Math.round(weekProgress * 100))}
+                    aria-valuetext={weekGoalReached ? 'Weekly goal reached' : `${Math.round(weekProgress * 100)}% complete`}
+                  >
                     <div
                       className={`h-full rounded-full ${weekGoalReached ? 'bg-success' : 'bg-primary'}`}
                       style={{ width: `${Math.min(100, weekProgress * 100)}%` }}
@@ -2045,7 +2264,7 @@ function App() {
                 </Button>
               )}
 
-              <Button size="lg" variant="outline" onClick={handleReset} className="w-full" title="Reset (R)">
+              <Button size="lg" variant="outline" onClick={handleReset} className="w-full" title="Reset (Shift+R)">
                 <RotateCcw /> Reset
               </Button>
 
@@ -2068,6 +2287,9 @@ function App() {
                 <Maximize2 /> Focus
               </Button>
             </div>
+            <p className="-mt-3 text-center text-xs text-muted-foreground">
+              Shortcuts: Space start/pause · Shift+R reset · F focus mode · Esc exit
+            </p>
 
             {/* Session name + subject input */}
             <AnimatePresence>
@@ -2124,7 +2346,7 @@ function App() {
                           key={s}
                           type="button"
                           onClick={() => setSessionSubject(s)}
-                          className="rounded-full border px-2.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                          className="glossy-button glossy-button--ghost min-h-9 rounded-full px-3 py-1 text-xs font-bold transition-all duration-200 ease-out hover:-translate-y-0.5 active:translate-y-px"
                         >
                           {s}
                         </button>
@@ -2135,21 +2357,23 @@ function App() {
               )}
             </AnimatePresence>
           </CardContent>
-        </Card>
+          </Card>
+        </Reveal>
 
         {/* Insights */}
-        <div className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2">
+        <Reveal className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2" delay={0.08}>
           <WeeklyChart data={weeklyData} />
           <SubjectBreakdown data={subjectBreakdown} />
-        </div>
+        </Reveal>
 
         {/* Activity heatmap */}
-        <div className="mb-6">
+        <Reveal className="mb-6" delay={0.1}>
           <CalendarHeatmap sessions={sessions} />
-        </div>
+        </Reveal>
 
         {/* Sessions */}
-        <Card>
+        <Reveal delay={0.12}>
+          <Card>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center gap-2">
               <SparklesLogo className="size-5" />
@@ -2269,7 +2493,7 @@ function App() {
                       initial={{ opacity: 0, x: -12 }}
                       animate={{ opacity: 1, x: 0 }}
                       exit={{ opacity: 0, x: 12 }}
-                      className="group flex items-center gap-3 rounded-lg border bg-card/50 p-3 transition-colors hover:bg-accent"
+                      className="group flex flex-wrap items-center gap-2 rounded-lg border bg-card/50 p-3 transition-colors hover:bg-accent sm:gap-3"
                     >
                       <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
                         <Check className="size-4" />
@@ -2308,6 +2532,7 @@ function App() {
                               onClick={saveEditSession}
                               className="text-success hover:text-success"
                               title="Save changes"
+                              aria-label="Save session changes"
                             >
                               <Check className="size-4" />
                             </Button>
@@ -2317,6 +2542,7 @@ function App() {
                               onClick={cancelEditSession}
                               className="text-muted-foreground"
                               title="Cancel"
+                              aria-label="Cancel editing session"
                             >
                               <X className="size-4" />
                             </Button>
@@ -2344,8 +2570,9 @@ function App() {
                             variant="ghost"
                             size="icon"
                             onClick={() => startEditSession(session)}
-                            className="text-muted-foreground opacity-0 transition-opacity hover:text-primary group-hover:opacity-100"
+                            className="text-muted-foreground transition-opacity hover:text-primary"
                             title="Edit session"
+                            aria-label={`Edit ${session.name}`}
                           >
                             <Pencil className="size-4" />
                           </Button>
@@ -2353,8 +2580,9 @@ function App() {
                             variant="ghost"
                             size="icon"
                             onClick={() => deleteSession(session.id)}
-                            className="text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-hover:opacity-100"
+                            className="text-muted-foreground transition-opacity hover:text-destructive"
                             title="Delete session"
+                            aria-label={`Delete ${session.name}`}
                           >
                             <Trash2 className="size-4" />
                           </Button>
@@ -2389,10 +2617,12 @@ function App() {
               )}
             </AnimatePresence>
           </CardContent>
-        </Card>
+          </Card>
+        </Reveal>
 
         {/* Backup & account */}
-        <Card className="mt-6">
+        <Reveal className="mt-6" delay={0.14}>
+          <Card>
           <CardContent className="flex flex-col gap-4">
             <div className="flex items-center gap-2">
               <SparklesLogo className="size-5" />
@@ -2440,14 +2670,35 @@ function App() {
               </p>
             </div>
           </CardContent>
-        </Card>
+          </Card>
+        </Reveal>
 
         {/* Footer */}
-        <footer className="mt-10 text-center text-sm text-muted-foreground">
+        <motion.footer
+          className="mt-10 text-center text-sm text-muted-foreground"
+          initial={{ opacity: 0 }}
+          whileInView={{ opacity: 1 }}
+          viewport={{ once: true, amount: 0.8 }}
+          transition={{ duration: 0.4 }}
+        >
           Designed and Developed by Rishav &middot; &copy; Copyright 2026
-        </footer>
-      </div>
+        </motion.footer>
+      </motion.main>
     </div>
+  );
+}
+
+function Reveal({ children, className = '', delay = 0 }) {
+  return (
+    <motion.div
+      className={className}
+      initial={{ opacity: 0, y: 18 }}
+      whileInView={{ opacity: 1, y: 0 }}
+      viewport={{ once: true, amount: 0.08 }}
+      transition={{ type: 'spring', stiffness: 130, damping: 22, delay }}
+    >
+      {children}
+    </motion.div>
   );
 }
 
@@ -2495,8 +2746,13 @@ function PeriodStat({ items }) {
   }, [open]);
 
   return (
-    <motion.div whileHover={{ y: -2 }}>
-      <Card className="py-0">
+    <motion.div
+      whileHover={{ y: -2 }}
+      animate={{ scale: open ? 1.005 : 1 }}
+      transition={{ type: 'spring', stiffness: 320, damping: 28 }}
+      className={open ? 'relative z-50' : 'relative z-0'}
+    >
+      <Card className="overflow-visible py-0">
         <CardContent className="flex items-center justify-between gap-4 py-5">
           <div className="flex min-w-0 items-center gap-3">
             <div
@@ -2509,7 +2765,7 @@ function PeriodStat({ items }) {
                 <button
                   type="button"
                   onClick={() => setOpen((o) => !o)}
-                  className="-ml-1 flex items-center gap-1 rounded-md px-1 py-0.5 text-sm text-muted-foreground transition-colors hover:text-foreground"
+                  className="glossy-button glossy-button--ghost -ml-1 flex min-h-11 items-center gap-1 rounded-full px-3 py-1 text-sm font-bold transition-all duration-200 ease-out"
                   aria-haspopup="listbox"
                   aria-expanded={open}
                 >
@@ -2519,53 +2775,79 @@ function PeriodStat({ items }) {
                   />
                 </button>
 
-                <AnimatePresence>
+                <AnimatePresence initial={false}>
                   {open && (
                     <motion.ul
-                      initial={{ opacity: 0, y: -6, scale: 0.97 }}
+                      initial={{ opacity: 0, y: -8, scale: 0.96 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: -6, scale: 0.97 }}
-                      transition={{ duration: 0.15 }}
+                      transition={{ type: 'spring', stiffness: 420, damping: 30 }}
+                      style={{ transformOrigin: 'top left' }}
                       role="listbox"
-                      className="absolute left-0 top-full z-20 mt-2 w-48 overflow-hidden rounded-xl border bg-popover p-1 shadow-xl"
+                      className="absolute left-0 top-full z-[60] mt-2 w-48 overflow-hidden rounded-xl border bg-popover p-1 shadow-xl"
                     >
-                      {items.map((i) => (
-                        <li key={i.key}>
+                      {items.map((item, index) => (
+                        <motion.li
+                          key={item.key}
+                          initial={{ opacity: 0, x: -6 }}
+                          animate={{ opacity: 1, x: 0 }}
+                          transition={{ delay: index * 0.025, duration: 0.16 }}
+                        >
                           <button
                             type="button"
                             role="option"
-                            aria-selected={i.key === key}
+                            aria-selected={item.key === key}
                             onClick={() => {
-                              setKey(i.key);
+                              setKey(item.key);
                               setOpen(false);
                             }}
-                            className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors ${
-                              i.key === key
-                                ? 'bg-accent text-foreground'
+                            className={`relative isolate flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors duration-200 ${
+                              item.key === key
+                                ? 'text-white'
                                 : 'text-muted-foreground hover:bg-accent hover:text-foreground'
                             }`}
                           >
+                            {item.key === key && (
+                              <motion.span
+                                layoutId="period-option-indicator"
+                                className="glossy-menu-indicator absolute inset-0 -z-10 rounded-lg"
+                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
+                              />
+                            )}
                             <span className="flex size-6 shrink-0 items-center justify-center">
-                              {i.icon}
+                              {item.icon}
                             </span>
-                            <span className="flex-1 text-left font-medium">{i.label}</span>
-                            {i.key === key && <Check className="size-4 text-primary" />}
+                            <span className="flex-1 text-left font-medium">{item.label}</span>
+                            {item.key === key && (
+                              <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }}>
+                                <Check className="size-4 text-white" />
+                              </motion.span>
+                            )}
                           </button>
-                        </li>
+                        </motion.li>
                       ))}
                     </motion.ul>
                   )}
                 </AnimatePresence>
               </div>
 
-              <p className="truncate font-mono text-2xl font-bold tabular-nums">
-                {current.value}
-              </p>
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.p
+                  key={current.key}
+                  initial={{ opacity: 0, y: 6, filter: 'blur(3px)' }}
+                  animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
+                  exit={{ opacity: 0, y: -6, filter: 'blur(3px)' }}
+                  transition={{ duration: 0.18, ease: 'easeOut' }}
+                  className="mt-4 truncate font-mono text-2xl font-bold tabular-nums"
+                >
+                  {current.value}
+                </motion.p>
+              </AnimatePresence>
             </div>
           </div>
           {current.onReset && (
             <Button
-              variant="ghost"
+              variant={current.isDestructive ? 'destructive' : 'ghost'}
               size="icon"
               onClick={current.onReset}
               className={`shrink-0 rounded-lg transition-colors ${

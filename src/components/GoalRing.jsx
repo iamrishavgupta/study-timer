@@ -5,12 +5,27 @@ import { cn } from '@/lib/utils';
 const R = 45;
 const CIRC = 2 * Math.PI * R;
 
-export function GoalRing({ progress = 0, complete = false, className, children }) {
+export function GoalRing({
+  progress = 0,
+  complete = false,
+  className,
+  label = 'Study goal progress',
+  children,
+}) {
   const clamped = Math.max(0, Math.min(1, progress));
+  const percent = Math.round(clamped * 100);
 
   return (
-    <div className={cn('relative aspect-square', className)}>
-      <svg viewBox="0 0 100 100" className="size-full -rotate-90">
+    <div
+      className={cn('relative aspect-square', className)}
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-valuenow={percent}
+      aria-valuetext={complete ? 'Goal reached' : `${percent}% complete`}
+    >
+      <svg viewBox="0 0 100 100" className="size-full -rotate-90" aria-hidden="true">
         <circle
           cx="50"
           cy="50"

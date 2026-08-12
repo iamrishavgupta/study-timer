@@ -10,6 +10,7 @@ import {
   EmailAuthProvider,
   reauthenticateWithCredential,
   reauthenticateWithPopup,
+  sendPasswordResetEmail,
 } from 'firebase/auth';
 import { auth } from './firebase';
 
@@ -64,6 +65,7 @@ export function AuthProvider({ children }) {
   };
 
   const deleteAccount = () => deleteUser(auth.currentUser);
+  const resetPassword = (email) => sendPasswordResetEmail(auth, email);
 
   const value = {
     user,
@@ -71,6 +73,7 @@ export function AuthProvider({ children }) {
     signup,
     login,
     loginWithGoogle,
+    resetPassword,
     logout,
     reauthenticateAccount,
     deleteAccount,

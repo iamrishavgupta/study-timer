@@ -7,7 +7,7 @@ function Card({ className, ...props }) {
     <div
       data-slot="card"
       className={cn(
-        "bg-card/75 text-card-foreground flex flex-col gap-6 rounded-xl border border-border/60 py-6 shadow-sm backdrop-blur-xl supports-[backdrop-filter]:bg-card/60",
+        "bg-card/75 text-card-foreground flex flex-col gap-4 rounded-xl border border-border/60 py-4 shadow-sm backdrop-blur-xl transition-[background-color,border-color,box-shadow] duration-300 ease-out supports-[backdrop-filter]:bg-card/60 sm:gap-6 sm:py-6",
         className
       )}
       {...props}
@@ -19,7 +19,7 @@ function CardHeader({ className, ...props }) {
   return (
     <div
       data-slot="card-header"
-      className={cn("flex flex-col gap-1.5 px-6", className)}
+      className={cn("flex flex-col gap-1.5 px-4 sm:px-6", className)}
       {...props}
     />
   );
@@ -49,7 +49,7 @@ function CardContent({ className, ...props }) {
   return (
     <div
       data-slot="card-content"
-      className={cn("px-6", className)}
+      className={cn("px-4 sm:px-6", className)}
       {...props}
     />
   );
@@ -59,7 +59,7 @@ function CardFooter({ className, ...props }) {
   return (
     <div
       data-slot="card-footer"
-      className={cn("flex items-center px-6", className)}
+      className={cn("flex items-center px-4 sm:px-6", className)}
       {...props}
     />
   );
