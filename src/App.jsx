@@ -126,7 +126,7 @@ function sanitizePomodoroConfig(value) {
   };
 }
 
-function normalizeSessionForDisplay(value) {
+function normalizeSessionForDisplay(value, options = {}) {
   if (!isPlainObject(value)) return null;
   const validId =
     (typeof value.id === 'string' && value.id.length > 0) ||
@@ -151,6 +151,7 @@ function normalizeSessionForDisplay(value) {
     ...value,
     name: value.name || 'Study Session',
     subject: value.subject || '',
+    duration: options?.preserveDuration ? value.duration : Math.round(value.duration),
     timestamp: date.toISOString(),
   };
 }
@@ -920,9 +921,12 @@ function App() {
   }, [isRunning, processDelta]);
 
   const formatTime = (seconds) => {
-    const hrs = Math.floor(seconds / 3600);
-    const mins = Math.floor((seconds % 3600) / 60);
-    const secs = seconds % 60;
+    const totalSeconds = Number.isFinite(seconds)
+      ? Math.max(0, Math.round(seconds))
+      : 0;
+    const hrs = Math.floor(totalSeconds / 3600);
+    const mins = Math.floor((totalSeconds % 3600) / 60);
+    const secs = totalSeconds % 60;
     return `${hrs.toString().padStart(2, '0')}:${mins
       .toString()
       .padStart(2, '0')}:${secs.toString().padStart(2, '0')}`;
@@ -1120,7 +1124,10 @@ function App() {
         }
 
         const valid = incoming.map((session, index) => {
-          const normalized = normalizeSessionForDisplay(session);
+          // Validate imported data for display without changing its stored duration.
+          const normalized = normalizeSessionForDisplay(session, {
+            preserveDuration: true,
+          });
           if (!normalized) throw new Error(`session ${index + 1} is invalid`);
           return normalized;
         });
