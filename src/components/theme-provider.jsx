@@ -45,7 +45,7 @@ export function ThemeProvider({
     applyTheme(r);
   }, [theme]);
 
-  // The background is a single CSS-managed image at /public/bg/7.jpg.
+  // The background is a single CSS-managed image at /public/bg/7.png.
 
   // Follow the OS setting live while the user is in "system" mode.
   useEffect(() => {

@@ -8,7 +8,7 @@
   --radius: 0.75rem;
 
   /* Single permanent background image */
-  --bg-image: url('/bg/7.jpg');
+  --bg-image: url('/bg/7.png');
 
   /* Rich, warm, appealing cream background system */
   --background: oklch(0.978 0.012 85); /* Warm Alabaster Cream (#faf7f2) */
