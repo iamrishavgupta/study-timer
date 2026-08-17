@@ -190,9 +190,9 @@ export const CalendarHeatmap = React.memo(function CalendarHeatmap({ sessions })
         {/* Year (GitHub-style) grid */}
         <div className="activity-scroll flex gap-2 overflow-x-auto pb-2" role="region" aria-label={`${year} activity calendar; scroll horizontally to see all days`}>
           {/* Weekday labels */}
-          <div className="mt-[18px] flex shrink-0 flex-col gap-[3px] pr-1" aria-hidden="true">
+          <div className="mt-[18px] flex shrink-0 flex-col pr-1" aria-hidden="true">
             {WEEKDAYS.map((d, i) => (
-              <span key={d} className="h-3 text-[9px] leading-3 text-muted-foreground">
+              <span key={d} className="h-6 text-[9px] leading-6 text-muted-foreground">
                 {i % 2 === 0 ? d : ''}
               </span>
             ))}
@@ -200,9 +200,9 @@ export const CalendarHeatmap = React.memo(function CalendarHeatmap({ sessions })
 
           <div className="flex flex-col gap-[3px]">
             {/* Month labels */}
-            <div className="flex gap-[3px]" aria-hidden="true">
+            <div className="flex" aria-hidden="true">
               {yearColumns.map((col, i) => (
-                <div key={i} className="relative h-3.5 w-3">
+                <div key={i} className="relative h-3.5 w-6">
                   {col.monthLabel && (
                     <span className="absolute left-0 top-0 whitespace-nowrap text-[9px] text-muted-foreground">
                       {col.monthLabel}
@@ -213,22 +213,30 @@ export const CalendarHeatmap = React.memo(function CalendarHeatmap({ sessions })
             </div>
 
             {/* Columns of days */}
-            <div className="flex gap-[3px]" aria-label={`${year} daily study activity`}>
+            <div className="flex" aria-label={`${year} daily study activity`}>
               {yearColumns.map((col, ci) => (
-                <div key={ci} className="flex flex-col gap-[3px]">
+                <div key={ci} className="flex flex-col">
                   {col.days.map((date) => {
                     const key = dateKey(date);
                     const inYear = date.getFullYear() === year;
                     const secs = totals[key] || 0;
                     const title = cellTitle(date, secs);
-                    const cellClass = cn(
+                    const cellVisualClass = cn(
                       'size-3 rounded-[3px] ring-1 ring-inset ring-black/5 dark:ring-white/5',
                       inYear ? LEVEL_CLASS[levelFor(secs)] : 'bg-transparent ring-transparent',
                       key === todayKey && 'ring-2 ring-primary'
                     );
 
                     if (!inYear) {
-                      return <span key={key} className={cellClass} aria-hidden="true" />;
+                      return (
+                        <span
+                          key={key}
+                          className="flex size-6 items-center justify-center"
+                          aria-hidden="true"
+                        >
+                          <span className={cellVisualClass} />
+                        </span>
+                      );
                     }
 
                     return (
@@ -243,11 +251,10 @@ export const CalendarHeatmap = React.memo(function CalendarHeatmap({ sessions })
                         tabIndex={selectedKey === key ? 0 : -1}
                         onClick={() => setSelectedKey(key)}
                         onKeyDown={(event) => handleCellKeyDown(event, date)}
-                        className={cn(
-                          cellClass,
-                          'cursor-pointer touch-manipulation border-0 p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1'
-                        )}
-                      />
+                        className="flex size-6 cursor-pointer touch-manipulation items-center justify-center rounded-md border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+                      >
+                        <span className={cellVisualClass} aria-hidden="true" />
+                      </button>
                     );
                   })}
                 </div>

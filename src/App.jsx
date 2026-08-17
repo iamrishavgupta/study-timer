@@ -42,10 +42,13 @@ import Login from './Login';
 import {
   applySessionTransform,
   deleteAllStoredSessions,
+  deleteStoredSessionsByStorageIds,
+  getStoredSessions,
   migrateLegacySessions,
   restoreStoredSessions,
   sessionsForExport,
   subscribeToStoredSessions,
+  updateStoredSessionFields,
 } from '@/lib/sessionStore';
 import {
   clearTimerDraft,
@@ -78,8 +81,6 @@ import {
   getSubjectBreakdown,
   getUniqueSubjects,
   dateKey,
-  getWeekKey,
-  monthKey,
   sumTodaySessions,
   sumWeekSessions,
   sumMonthSessions,
@@ -89,14 +90,26 @@ import {
 const GOAL_PRESETS = [1, 2, 4, 6, 8, 12];
 const WEEKLY_GOAL_PRESETS = [5, 10, 15, 20, 30, 40];
 const SESSIONS_PREVIEW = 5;
-// Cap for auto-resuming a running timer after reload/crash. If more than this
-// much real time has passed since the last save, we assume the user simply
-// forgot to pause and resume paused at the last known value instead of
-// crediting the whole gap.
-const RESUME_MAX_SECONDS = 8 * 3600;
+// Auto-recover only plausible offline gaps; persisted elapsed values may be
+// much larger and are validated independently so long study timers survive.
+const MAX_RECOVERY_GAP_SECONDS = 8 * 3600;
+const MAX_TIMER_ELAPSED_SECONDS = 10 * 365 * 24 * 3600;
 const TIMER_LEASE_MS = 45 * 1000;
-const TAB_INSTANCE_ID =
-  globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+const TAB_ID_STORAGE_KEY = 'study-stopwatch-tab-id';
+
+function getTabInstanceId() {
+  const generated = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
+  try {
+    const existing = sessionStorage.getItem(TAB_ID_STORAGE_KEY);
+    if (existing) return existing;
+    sessionStorage.setItem(TAB_ID_STORAGE_KEY, generated);
+  } catch {
+    // A per-page ID still provides isolation when session storage is blocked.
+  }
+  return generated;
+}
+
+const TAB_INSTANCE_ID = getTabInstanceId();
 
 // Default Pomodoro settings (minutes, and how many work sessions before a long break)
 const DEFAULT_POMODORO = { work: 25, shortBreak: 5, longBreak: 15, longBreakEvery: 4 };
@@ -109,6 +122,20 @@ const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(v
 const numberInRange = (value, min, max) =>
   isFiniteNumber(value) && value >= min && value <= max;
 const sessionIdKey = (id) => `${typeof id}:${String(id)}`;
+
+function canonicalizeForFingerprint(value) {
+  if (Array.isArray(value)) return value.map(canonicalizeForFingerprint);
+  if (!isPlainObject(value)) return value;
+  return Object.fromEntries(
+    Object.keys(value)
+      .filter((key) => key !== '__storageId' && key !== 'storageVersion')
+      .sort()
+      .map((key) => [key, canonicalizeForFingerprint(value[key])])
+  );
+}
+
+const sessionFingerprint = (session) =>
+  JSON.stringify(canonicalizeForFingerprint(session));
 
 function sanitizePomodoroConfig(value) {
   const source = isPlainObject(value) ? value : {};
@@ -266,6 +293,7 @@ function App() {
   // rollback data and is never deleted by the client migration.
   const rawSessionsRef = useRef([]);
   const legacySessionsRef = useRef([]);
+  const legacyMigrationCompleteRef = useRef(false);
   const [sessionMutationPending, setSessionMutationPending] = useState(false);
   const sessionMutationRef = useRef(false);
   const accountDeletionRef = useRef(false);
@@ -353,6 +381,7 @@ function App() {
       setShowOnboarding(false);
       setLoadedUserId(null);
       setDataLoadError('');
+      legacyMigrationCompleteRef.current = false;
       return;
     }
 
@@ -375,20 +404,28 @@ function App() {
             .map(normalizeSessionForDisplay)
             .filter(Boolean);
           let storedSessions = [];
-          try {
-            storedSessions = await migrateLegacySessions(
-              db,
-              user.uid,
-              validLegacySessions
-            );
-          } catch (migrationError) {
-            console.error('Session migration failed; using untouched legacy data:', migrationError);
+          legacyMigrationCompleteRef.current = d.sessionStorageVersion >= 2;
+
+          if (legacyMigrationCompleteRef.current) {
+            // The retained legacy array is rollback-only after migration. Never
+            // replay it, otherwise intentionally deleted v2 sessions reappear.
+            storedSessions = await getStoredSessions(db, user.uid);
+          } else {
+            try {
+              storedSessions = await migrateLegacySessions(
+                db,
+                user.uid,
+                validLegacySessions
+              );
+              legacyMigrationCompleteRef.current = true;
+            } catch (migrationError) {
+              console.error('Session migration failed; using untouched legacy data:', migrationError);
+            }
           }
           if (cancelled) return;
-          const sessionSource =
-            storedSessions.length > 0 || d.sessionStorageVersion >= 2
-              ? storedSessions
-              : legacySessions;
+          const sessionSource = legacyMigrationCompleteRef.current
+            ? storedSessions
+            : legacySessions;
           const displaySessions = syncSessionsFromRemote(sessionSource);
 
           // Preserve lifetime total across the move to session-derived stats.
@@ -411,12 +448,14 @@ function App() {
             numberInRange(d.weeklyGoal, 60, 7 * 24 * 3600) ? d.weeklyGoal : 20 * 3600
           );
 
-          // Resume the stopwatch where it left off. If it was running at the
-          // last save, credit the real time that elapsed while the tab was
-          // closed — unless the gap is implausibly large (likely left running
-          // by accident), in which case resume paused at the last value. This
-          // unsaved elapsed time is added on top of the session-derived stats.
-          const savedElapsed = numberInRange(d.timerElapsed, 0, RESUME_MAX_SECONDS)
+          // Persisted elapsed time and offline recovery gaps have different
+          // limits: a legitimate long timer must never be discarded merely
+          // because automatic offline catch-up is capped at eight hours.
+          const savedElapsed = numberInRange(
+            d.timerElapsed,
+            0,
+            MAX_TIMER_ELAPSED_SECONDS
+          )
             ? d.timerElapsed
             : 0;
           const lease = isPlainObject(d.activeTimerLease) ? d.activeTimerLease : null;
@@ -427,27 +466,37 @@ function App() {
             isFiniteNumber(lease.expiresAt) &&
             lease.expiresAt > now.getTime();
           let gap = 0;
+          let resumeRunning = false;
           if (
             !anotherTabHasLease &&
             d.timerRunning === true &&
             isFiniteNumber(d.timerUpdatedAt)
           ) {
-            const g = Math.max(0, Math.floor((now.getTime() - d.timerUpdatedAt) / 1000));
-            if (g <= RESUME_MAX_SECONDS) gap = g;
+            const candidateGap = Math.max(
+              0,
+              Math.floor((now.getTime() - d.timerUpdatedAt) / 1000)
+            );
+            if (candidateGap <= MAX_RECOVERY_GAP_SECONDS) {
+              gap = candidateGap;
+              resumeRunning = true;
+            }
           }
           let restoredElapsed = savedElapsed + gap;
-          let resumeRunning = false;
-          ownsTimerLeaseRef.current = false;
+          ownsTimerLeaseRef.current =
+            resumeRunning && (!lease || lease.tabId === tabIdRef.current);
 
           // Restore the Pomodoro phase, advancing it across the offline gap so
           // it lands in the correct focus/break block after a reload.
           let wasPomodoro = d.isPomodoroMode === true;
           const workSecs = cfg.work * 60;
-          let pTime = numberInRange(d.pomodoroTime, 0, Math.max(
+          const maxPhaseSeconds = Math.max(
             workSecs,
             cfg.shortBreak * 60,
             cfg.longBreak * 60
-          ))
+          );
+          const loopEnabled =
+            typeof d.pomodoroLoop === 'boolean' ? d.pomodoroLoop : true;
+          let pTime = numberInRange(d.pomodoroTime, 0, maxPhaseSeconds)
             ? d.pomodoroTime
             : workSecs;
           let breakState = d.isBreak === true;
@@ -458,24 +507,30 @@ function App() {
           let focusElapsed = numberInRange(
             d.pomodoroFocusElapsed,
             0,
-            10 * 365 * 24 * 3600
+            MAX_TIMER_ELAPSED_SECONDS
           )
             ? d.pomodoroFocusElapsed
             : count * workSecs + (!breakState ? Math.max(0, workSecs - pTime) : 0);
           let finalRunning = resumeRunning;
 
           if (wasPomodoro && gap > 0) {
-            const adv = advancePomodoro(
-              { pomodoroTime: pTime, isBreak: breakState, isLongBreak: longState, pomodoroCount: count },
+            const advanced = advancePomodoro(
+              {
+                pomodoroTime: pTime,
+                isBreak: breakState,
+                isLongBreak: longState,
+                pomodoroCount: count,
+              },
               gap,
               cfg,
-              typeof d.pomodoroLoop === 'boolean' ? d.pomodoroLoop : true
+              loopEnabled
             );
-            pTime = adv.pomodoroTime;
-            breakState = adv.isBreak;
-            longState = adv.isLongBreak;
-            count = adv.pomodoroCount;
-            focusElapsed += adv.focusSecondsConsumed;
+            pTime = advanced.pomodoroTime;
+            breakState = advanced.isBreak;
+            longState = advanced.isLongBreak;
+            count = advanced.pomodoroCount;
+            focusElapsed += advanced.focusSecondsConsumed;
+            finalRunning = finalRunning && advanced.running;
           }
 
           const localDraft = loadTimerDraft(user.uid);
@@ -483,15 +538,22 @@ function App() {
             localDraft &&
             localDraft.updatedAt > (isFiniteNumber(d.timerUpdatedAt) ? d.timerUpdatedAt : 0)
           ) {
-            restoredElapsed = numberInRange(localDraft.time, 0, RESUME_MAX_SECONDS)
-              ? localDraft.time
+            const draftWasRunning = localDraft.isRunning === true && !anotherTabHasLease;
+            const candidateDraftGap = draftWasRunning
+              ? Math.max(0, Math.floor((now.getTime() - localDraft.updatedAt) / 1000))
+              : 0;
+            const draftGap =
+              candidateDraftGap <= MAX_RECOVERY_GAP_SECONDS ? candidateDraftGap : 0;
+            finalRunning = draftWasRunning && candidateDraftGap <= MAX_RECOVERY_GAP_SECONDS;
+            restoredElapsed = numberInRange(
+              localDraft.time,
+              0,
+              MAX_TIMER_ELAPSED_SECONDS
+            )
+              ? localDraft.time + draftGap
               : restoredElapsed;
             wasPomodoro = localDraft.isPomodoroMode === true;
-            pTime = numberInRange(
-              localDraft.pomodoroTime,
-              0,
-              Math.max(workSecs, cfg.shortBreak * 60, cfg.longBreak * 60)
-            )
+            pTime = numberInRange(localDraft.pomodoroTime, 0, maxPhaseSeconds)
               ? localDraft.pomodoroTime
               : pTime;
             breakState = localDraft.isBreak === true;
@@ -502,11 +564,33 @@ function App() {
             focusElapsed = numberInRange(
               localDraft.pomodoroFocusElapsed,
               0,
-              10 * 365 * 24 * 3600
+              MAX_TIMER_ELAPSED_SECONDS
             )
               ? localDraft.pomodoroFocusElapsed
               : focusElapsed;
-            finalRunning = false;
+
+            if (wasPomodoro && draftGap > 0) {
+              const advanced = advancePomodoro(
+                {
+                  pomodoroTime: pTime,
+                  isBreak: breakState,
+                  isLongBreak: longState,
+                  pomodoroCount: count,
+                },
+                draftGap,
+                cfg,
+                loopEnabled
+              );
+              pTime = advanced.pomodoroTime;
+              breakState = advanced.isBreak;
+              longState = advanced.isLongBreak;
+              count = advanced.pomodoroCount;
+              focusElapsed += advanced.focusSecondsConsumed;
+              finalRunning = finalRunning && advanced.running;
+            }
+
+            ownsTimerLeaseRef.current =
+              finalRunning && (!lease || lease.tabId === tabIdRef.current);
           }
 
           setTime(restoredElapsed);
@@ -521,8 +605,10 @@ function App() {
         } else {
           setTime(0);
           legacySessionsRef.current = [];
+          legacyMigrationCompleteRef.current = false;
           try {
             const storedSessions = await migrateLegacySessions(db, user.uid, []);
+            legacyMigrationCompleteRef.current = true;
             if (cancelled) return;
             syncSessionsFromRemote(storedSessions);
             setShowOnboarding(storedSessions.length === 0);
@@ -699,14 +785,13 @@ function App() {
           isLongBreak: s.isLongBreak,
           pomodoroCount: s.pomodoroCount,
           pomodoroFocusElapsed: s.pomodoroFocusElapsed,
-          activeTimerLease:
-            s.isRunning || s.time > 0 || s.pomodoroFocusElapsed > 0
-              ? { tabId: tabIdRef.current, expiresAt: Date.now() + TIMER_LEASE_MS }
-              : null,
+          activeTimerLease: s.isRunning
+            ? { tabId: tabIdRef.current, expiresAt: Date.now() + TIMER_LEASE_MS }
+            : null,
         },
         { merge: true }
       );
-      if (!s.isRunning && s.time === 0 && s.pomodoroFocusElapsed === 0) {
+      if (!s.isRunning) {
         ownsTimerLeaseRef.current = false;
         remoteTimerLeaseRef.current = null;
       }
@@ -716,15 +801,7 @@ function App() {
   }, [user, dataLoaded]);
 
   useEffect(() => {
-    const hasUnsavedProgress =
-      stateRef.current.time > 0 || stateRef.current.pomodoroFocusElapsed > 0;
-    if (
-      !dataLoaded ||
-      !ownsTimerLeaseRef.current ||
-      (!isRunning && !hasUnsavedProgress)
-    ) {
-      return;
-    }
+    if (!dataLoaded || !ownsTimerLeaseRef.current || !isRunning) return;
     const id = setInterval(persistTimer, 15000);
     return () => clearInterval(id);
   }, [isRunning, dataLoaded, persistTimer]);
@@ -982,98 +1059,204 @@ function App() {
     setTimeout(() => persistTimer(), 0);
   };
 
-  const deleteCapturedSessions = async (ids, errorMessage, extraFields = {}) => {
-    const keys = new Set(ids.map(sessionIdKey));
+  const deleteCapturedSessions = async (storageIds, errorMessage, extraFields = {}) => {
+    const capturedStorageIds = [
+      ...new Set(
+        storageIds.filter(
+          (storageId) => typeof storageId === 'string' && storageId.length > 0
+        )
+      ),
+    ];
+    if (!user || !dataLoaded || loadedUserId !== user.uid) {
+      alert('Saved data is not ready. Refresh and try again; no data was deleted.');
+      return false;
+    }
+    if (accountDeletionRef.current || sessionMutationRef.current) {
+      showWarning('Another data operation is already in progress.');
+      return false;
+    }
+
+    sessionMutationRef.current = true;
+    setSessionMutationPending(true);
+    setSyncStatus('saving');
     try {
-      await mutateSessionsTransaction(
-        (remoteSessions) =>
-          remoteSessions.filter(
-            (session) => !isPlainObject(session) || !keys.has(sessionIdKey(session.id))
-          ),
+      await deleteStoredSessionsByStorageIds(
+        db,
+        user.uid,
+        capturedStorageIds,
         extraFields
       );
+      setSyncStatus('saved');
       return true;
     } catch (err) {
+      setSyncStatus('error');
       console.error(errorMessage, err);
       alert(
-        'The change could not be completed. Refresh to see confirmed server data; no unrelated sessions were modified.'
+        'The operation may be partially complete if it contained hundreds of sessions. Server data will refresh automatically, and retrying is safe.'
       );
       return false;
+    } finally {
+      sessionMutationRef.current = false;
+      setSessionMutationPending(false);
     }
   };
 
-  // Stats are derived from sessions, so "resetting" a period means removing
-  // that period's saved sessions. Capture exact IDs so concurrent new sessions
-  // are never deleted by a bulk operation.
+  const activeTimerSeconds = () => (isPomodoroMode ? pomodoroFocusElapsed : time);
+
+  const explainEmptyPeriodReset = (label) => {
+    if (activeTimerSeconds() > 0) {
+      showWarning(
+        `There are no saved sessions to delete for ${label}. The displayed time is unsaved timer progress; use the timer Reset button to clear it.`
+      );
+    } else {
+      showWarning(`There are no saved sessions to delete for ${label}.`);
+    }
+  };
+
+  const storageIdsForReset = (affectedSessions) =>
+    affectedSessions
+      .map((session) => session.__storageId)
+      .filter((storageId) => typeof storageId === 'string' && storageId.length > 0);
+
+  // Period totals split sessions across the local days they touch. Reset uses
+  // those same calculations, then deletes only the exact captured documents.
   const handleResetToday = async () => {
-    const key = dateKey(new Date());
-    const affectedSessions = sessions.filter((s) => dateKey(s.timestamp) === key);
-    if (affectedSessions.length === 0) return;
+    if (sessionMutationPending) return;
+    const now = new Date();
+    const affectedSessions = sessions.filter(
+      (session) => sumTodaySessions([session], now) > 0
+    );
+    if (affectedSessions.length === 0) {
+      explainEmptyPeriodReset('today');
+      return;
+    }
+    const storageIds = storageIdsForReset(affectedSessions);
+    if (storageIds.length !== affectedSessions.length) {
+      alert('Some sessions are still being synchronized. Refresh and retry; no data was deleted.');
+      return;
+    }
     const confirmed = await confirmAction({
-      title: "Delete today's sessions?",
-      message: `Delete today's ${affectedSessions.length} saved session(s)? This clears today's stats and can't be undone.`,
+      title: "Delete today's saved sessions?",
+      message: `Delete ${affectedSessions.length} saved session(s) contributing to today? Sessions spanning midnight are removed in full. Unsaved timer progress stays until you reset the timer.`,
       confirmLabel: 'Delete sessions',
       destructive: true,
     });
     if (confirmed) {
-      await deleteCapturedSessions(
-        affectedSessions.map((session) => session.id),
+      const deleted = await deleteCapturedSessions(
+        storageIds,
         'Failed to delete today sessions:'
       );
+      if (deleted) {
+        showSuccess(`Deleted ${affectedSessions.length} saved session(s) from today.`);
+        if (activeTimerSeconds() > 0) {
+          showWarning('Unsaved timer progress is still included until you save or reset the timer.');
+        }
+      }
     }
   };
 
   const handleResetWeek = async () => {
-    const key = getWeekKey(new Date());
-    const affectedSessions = sessions.filter((s) => getWeekKey(s.timestamp) === key);
-    if (affectedSessions.length === 0) return;
+    if (sessionMutationPending) return;
+    const now = new Date();
+    const affectedSessions = sessions.filter(
+      (session) => sumWeekSessions([session], now) > 0
+    );
+    if (affectedSessions.length === 0) {
+      explainEmptyPeriodReset('this week');
+      return;
+    }
+    const storageIds = storageIdsForReset(affectedSessions);
+    if (storageIds.length !== affectedSessions.length) {
+      alert('Some sessions are still being synchronized. Refresh and retry; no data was deleted.');
+      return;
+    }
     const confirmed = await confirmAction({
-      title: "Delete this week's sessions?",
-      message: `Delete this week's ${affectedSessions.length} saved session(s)? This clears this week's stats and can't be undone.`,
+      title: "Delete this week's saved sessions?",
+      message: `Delete ${affectedSessions.length} saved session(s) contributing to this week? Sessions spanning a week boundary are removed in full. Unsaved timer progress stays until you reset the timer.`,
       confirmLabel: 'Delete sessions',
       destructive: true,
     });
     if (confirmed) {
-      await deleteCapturedSessions(
-        affectedSessions.map((session) => session.id),
+      const deleted = await deleteCapturedSessions(
+        storageIds,
         'Failed to delete week sessions:'
       );
+      if (deleted) {
+        showSuccess(`Deleted ${affectedSessions.length} saved session(s) from this week.`);
+        if (activeTimerSeconds() > 0) {
+          showWarning('Unsaved timer progress is still included until you save or reset the timer.');
+        }
+      }
     }
   };
 
   const handleResetMonth = async () => {
-    const key = monthKey(new Date());
-    const affectedSessions = sessions.filter((s) => monthKey(s.timestamp) === key);
-    if (affectedSessions.length === 0) return;
+    if (sessionMutationPending) return;
+    const now = new Date();
+    const affectedSessions = sessions.filter(
+      (session) => sumMonthSessions([session], now) > 0
+    );
+    if (affectedSessions.length === 0) {
+      explainEmptyPeriodReset('this month');
+      return;
+    }
+    const storageIds = storageIdsForReset(affectedSessions);
+    if (storageIds.length !== affectedSessions.length) {
+      alert('Some sessions are still being synchronized. Refresh and retry; no data was deleted.');
+      return;
+    }
     const confirmed = await confirmAction({
-      title: "Delete this month's sessions?",
-      message: `Delete this month's ${affectedSessions.length} saved session(s)? This clears this month's stats and can't be undone.`,
+      title: "Delete this month's saved sessions?",
+      message: `Delete ${affectedSessions.length} saved session(s) contributing to this month? Sessions spanning a month boundary are removed in full. Unsaved timer progress stays until you reset the timer.`,
       confirmLabel: 'Delete sessions',
       destructive: true,
     });
     if (confirmed) {
-      await deleteCapturedSessions(
-        affectedSessions.map((session) => session.id),
+      const deleted = await deleteCapturedSessions(
+        storageIds,
         'Failed to delete month sessions:'
       );
+      if (deleted) {
+        showSuccess(`Deleted ${affectedSessions.length} saved session(s) from this month.`);
+        if (activeTimerSeconds() > 0) {
+          showWarning('Unsaved timer progress is still included until you save or reset the timer.');
+        }
+      }
     }
   };
 
   const handleResetTotal = async () => {
-    if (sessions.length === 0 && baselineTotal === 0) return;
+    if (sessionMutationPending) return;
+    const allStoredSessions = rawSessionsRef.current.filter(
+      (session) =>
+        isPlainObject(session) &&
+        typeof session.__storageId === 'string' &&
+        session.__storageId.length > 0
+    );
+    if (allStoredSessions.length === 0 && baselineTotal === 0) {
+      explainEmptyPeriodReset('all time');
+      return;
+    }
+    const storageIds = allStoredSessions.map((session) => session.__storageId);
     const confirmed = await confirmAction({
       title: 'Delete all study history?',
-      message: `Delete all ${sessions.length} saved session(s) and reset your lifetime total? This wipes your entire study history and cannot be undone.`,
+      message: `Delete all ${allStoredSessions.length} stored session(s), including hidden invalid legacy-format records, and reset your lifetime total? Unsaved timer progress stays until you reset the timer. This cannot be undone.`,
       confirmLabel: 'Delete everything',
       destructive: true,
     });
     if (confirmed) {
       const deleted = await deleteCapturedSessions(
-        sessions.map((session) => session.id),
+        storageIds,
         'Failed to clear study history:',
         { baselineTotal: 0 }
       );
-      if (deleted) setBaselineTotal(0);
+      if (deleted) {
+        setBaselineTotal(0);
+        showSuccess('Saved study history was deleted.');
+        if (activeTimerSeconds() > 0) {
+          showWarning('Unsaved timer progress is still included until you save or reset the timer.');
+        }
+      }
     }
   };
 
@@ -1088,7 +1271,8 @@ function App() {
       sessions: sessionsForExport(
         rawSessionsRef.current,
         legacySessionsRef.current,
-        normalizeSessionForDisplay
+        normalizeSessionForDisplay,
+        legacyMigrationCompleteRef.current
       ),
       baselineTotal,
       dailyGoal,
@@ -1168,7 +1352,7 @@ function App() {
 
         const confirmed = await confirmAction({
           title: 'Import backup?',
-          message: `Import ${valid.length} session(s)? They will be merged with your existing history; duplicates by ID are skipped.`,
+          message: `Import ${valid.length} session(s)? They will be merged with your existing history; only matching record occurrences are skipped.`,
           confirmLabel: 'Import sessions',
         });
         if (!confirmed) return;
@@ -1176,15 +1360,22 @@ function App() {
         let addedCount = 0;
         await mutateSessionsTransaction(
           (remoteSessions) => {
-            const existingIds = new Set(
-              remoteSessions
-                .filter(isPlainObject)
-                .map((session) => sessionIdKey(session.id))
-            );
+            const unmatchedExistingCounts = new Map();
+            remoteSessions.filter(isPlainObject).forEach((session) => {
+              const fingerprint = sessionFingerprint(session);
+              unmatchedExistingCounts.set(
+                fingerprint,
+                (unmatchedExistingCounts.get(fingerprint) || 0) + 1
+              );
+            });
+
             const additions = valid.filter((session) => {
-              const key = sessionIdKey(session.id);
-              if (existingIds.has(key)) return false;
-              existingIds.add(key);
+              const fingerprint = sessionFingerprint(session);
+              const existingCount = unmatchedExistingCounts.get(fingerprint) || 0;
+              if (existingCount > 0) {
+                unmatchedExistingCounts.set(fingerprint, existingCount - 1);
+                return false;
+              }
               return true;
             });
             addedCount = additions.length;
@@ -1509,9 +1700,12 @@ function App() {
     });
   };
 
-  const deleteSession = async (id) => {
-    const session = sessions.find((item) => sessionIdKey(item.id) === sessionIdKey(id));
-    const label = session?.name ? `“${session.name}”` : 'this session';
+  const deleteSession = async (session) => {
+    if (!session?.__storageId) {
+      alert('This session is still being synchronized. Refresh and retry; no data was deleted.');
+      return;
+    }
+    const label = session.name ? `“${session.name}”` : 'this session';
     const confirmed = await confirmAction({
       title: 'Delete study session?',
       message: `Delete ${label}? This action cannot be undone.`,
@@ -1520,7 +1714,7 @@ function App() {
     });
     if (!confirmed) return;
 
-    await deleteCapturedSessions([id], 'Failed to delete session:');
+    await deleteCapturedSessions([session.__storageId], 'Failed to delete session:');
   };
 
   // Keyboard shortcuts: Space = start/pause, Shift+R = reset, F = focus, Esc = exit focus.
@@ -1556,7 +1750,11 @@ function App() {
   }, [user, isRunning, isFullscreen, pomodoroConfig]);
 
   const startEditSession = (session) => {
-    setEditingId(session.id);
+    if (!session.__storageId) {
+      alert('This session is still being synchronized. Refresh before editing it.');
+      return;
+    }
+    setEditingId(session.__storageId);
     setEditName(session.name);
     setEditSubject(session.subject || '');
   };
@@ -1575,24 +1773,32 @@ function App() {
       return;
     }
 
-    const editingKey = sessionIdKey(editingId);
+    if (!editingId || sessionMutationRef.current) {
+      showWarning('Another data operation is already in progress.');
+      return;
+    }
+
+    sessionMutationRef.current = true;
+    setSessionMutationPending(true);
+    setSyncStatus('saving');
     try {
-      await mutateSessionsTransaction((remoteSessions) =>
-        remoteSessions.map((session) => {
-          if (!isPlainObject(session) || sessionIdKey(session.id) !== editingKey) {
-            return session;
-          }
-          return {
-            ...session,
-            name: name || (typeof session.name === 'string' ? session.name : 'Study Session'),
-            subject,
-          };
-        })
-      );
+      await updateStoredSessionFields(db, user.uid, editingId, (remoteSession) => ({
+        name:
+          name ||
+          (typeof remoteSession.name === 'string'
+            ? remoteSession.name
+            : 'Study Session'),
+        subject,
+      }));
+      setSyncStatus('saved');
       cancelEditSession();
     } catch (err) {
+      setSyncStatus('error');
       console.error('Failed to edit session:', err);
       alert('The edit was not saved. Your existing session was left unchanged.');
+    } finally {
+      sessionMutationRef.current = false;
+      setSessionMutationPending(false);
     }
   };
 
@@ -2506,7 +2712,7 @@ function App() {
                         <Check className="size-4" />
                       </div>
 
-                      {editingId === session.id ? (
+                      {editingId === session.__storageId ? (
                         <>
                           <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center">
                             <Input
@@ -2586,7 +2792,7 @@ function App() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => deleteSession(session.id)}
+                            onClick={() => deleteSession(session)}
                             className="text-muted-foreground transition-opacity hover:text-destructive"
                             title="Delete session"
                             aria-label={`Delete ${session.name}`}

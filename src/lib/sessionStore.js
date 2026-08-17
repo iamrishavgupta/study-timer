@@ -4,6 +4,7 @@ import {
   getDoc,
   getDocs,
   onSnapshot,
+  runTransaction,
   setDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -112,11 +113,15 @@ export async function applySessionTransform(db, uid, transform, extraFields = {}
   const transformed = transform(storedSessions, userData);
   if (!Array.isArray(transformed)) throw new Error('Session mutation returned invalid data.');
 
-  const prepared = transformed.map((session, index) =>
-    session.__storageId
-      ? session
-      : { ...session, __storageId: storageIdForSession(session, `_new_${index}`) }
-  );
+  const prepared = transformed.map((session, index) => {
+    if (session.__storageId) return session;
+    const uniqueSuffix =
+      globalThis.crypto?.randomUUID?.() ?? `${Date.now()}_${Math.random()}_${index}`;
+    return {
+      ...session,
+      __storageId: storageIdForSession(session, `_new_${uniqueSuffix}`),
+    };
+  });
   const beforeByStorageId = new Map(
     storedSessions.map((session) => [session.__storageId, session])
   );
@@ -157,6 +162,53 @@ export async function applySessionTransform(db, uid, transform, extraFields = {}
   await commitOperations(db, operations);
   return prepared;
 }
+export async function updateStoredSessionFields(db, uid, storageId, fields) {
+  if (typeof storageId !== 'string' || storageId.length === 0) {
+    throw new Error('A valid stored session ID is required.');
+  }
+  const sessionRef = doc(sessionsCollection(db, uid), storageId);
+  return runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(sessionRef);
+    if (!snapshot.exists()) throw new Error('SESSION_NOT_FOUND');
+    const current = snapshot.data();
+    const updates = typeof fields === 'function' ? fields(current) : fields;
+    const next = { ...current, ...updates };
+    transaction.set(sessionRef, next);
+    return { ...next, __storageId: storageId };
+  });
+}
+
+export async function deleteStoredSessionsByStorageIds(
+  db,
+  uid,
+  storageIds,
+  extraFields = {}
+) {
+  const uniqueIds = [
+    ...new Set(
+      storageIds.filter(
+        (storageId) => typeof storageId === 'string' && storageId.length > 0
+      )
+    ),
+  ];
+  const operations = uniqueIds.map((storageId) => ({
+    type: 'delete',
+    ref: doc(sessionsCollection(db, uid), storageId),
+  }));
+
+  if (extraFields && Object.keys(extraFields).length > 0) {
+    operations.push({
+      type: 'set',
+      ref: userDocument(db, uid),
+      data: extraFields,
+      options: { merge: true },
+    });
+  }
+
+  await commitOperations(db, operations);
+  return uniqueIds.length;
+}
+
 export async function deleteAllStoredSessions(db, uid) {
   const sessions = await getStoredSessions(db, uid);
   try {
@@ -188,11 +240,19 @@ export async function restoreStoredSessions(db, uid, sessions) {
   );
 }
 
-export function sessionsForExport(storedSessions, legacySessions, normalizeLegacy) {
+export function sessionsForExport(
+  storedSessions,
+  legacySessions,
+  normalizeLegacy,
+  migrationComplete = false
+) {
   const stored = storedSessions.map(withoutInternalFields);
   const storedIds = new Set(stored.map((session) => idKey(session.id)));
   const preservedLegacy = legacySessions.filter((session) => {
     const normalized = normalizeLegacy(session);
+    // Once migration completed, a valid missing legacy record was deliberately
+    // removed from v2 storage and must not be resurrected through an export.
+    if (migrationComplete) return !normalized;
     return !normalized || !storedIds.has(idKey(normalized.id));
   });
   return [...stored, ...preservedLegacy];

@@ -130,7 +130,9 @@ export function getWeeklyData(sessions) {
 // Consecutive days with at least one session, allowing today to be empty.
 export function getStreak(sessions) {
   const set = new Set();
-  forEachSessionDay(sessions, (key) => set.add(key));
+  forEachSessionDay(sessions, (key, seconds) => {
+    if (seconds > 0) set.add(key);
+  });
   if (!set.size) return 0;
 
   const cursor = new Date();
