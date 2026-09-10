@@ -7,7 +7,7 @@ function Card({ className, ...props }) {
     <div
       data-slot="card"
       className={cn(
-        "bg-card/75 text-card-foreground flex flex-col gap-4 rounded-xl border border-border/60 py-4 shadow-sm backdrop-blur-xl transition-[background-color,border-color,box-shadow] duration-300 ease-out supports-[backdrop-filter]:bg-card/60 sm:gap-6 sm:py-6",
+        "flex flex-col gap-4 rounded-lg border border-border/80 bg-card text-card-foreground py-4 shadow-[0_1px_2px_rgba(20,20,18,0.04),0_12px_32px_rgba(20,20,18,0.04)] transition-[background-color,border-color,box-shadow] duration-200 sm:gap-5 sm:py-5",
         className
       )}
       {...props}

@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'framer-motion'
 import { activateServiceWorkerUpdate, registerServiceWorker } from '@/lib/pwa'
 
-const actionClass = 'glossy-button glossy-button--outline min-h-11 rounded-full px-4 py-2 text-xs font-bold transition-all duration-200 ease-out hover:-translate-y-0.5 active:translate-y-px active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background'
+const actionClass = 'min-h-10 rounded-lg border border-border bg-background px-4 py-2 text-xs font-semibold transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background'
 
 export function PwaStatus() {
   const [isOnline, setIsOnline] = useState(() => navigator.onLine)
@@ -49,10 +49,10 @@ export function PwaStatus() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.97 }}
             transition={{ type: 'spring', stiffness: 340, damping: 28 }}
-            className="rounded-2xl border border-destructive/40 bg-card/95 px-3 py-2 text-xs font-medium text-card-foreground shadow-lg backdrop-blur"
+            className="rounded-lg border border-destructive/40 bg-card px-3 py-2 text-xs font-medium text-card-foreground shadow-lg"
           >
             <span aria-hidden="true" className="mr-2 inline-block size-2 rounded-full bg-destructive" />
-            Offline — unsaved timer progress is protected locally; cloud actions require a connection.
+            Offline · Timer and sessions stay on this device and sync when you reconnect.
           </motion.p>
         )}
       </AnimatePresence>
@@ -65,7 +65,7 @@ export function PwaStatus() {
             animate={{ opacity: 1, y: 0, scale: 1 }}
             exit={{ opacity: 0, y: 8, scale: 0.97 }}
             transition={{ type: 'spring', stiffness: 340, damping: 28 }}
-            className="pointer-events-auto flex flex-wrap justify-end gap-2 rounded-2xl border border-border bg-card/95 p-2 shadow-lg backdrop-blur"
+            className="pointer-events-auto flex flex-wrap justify-end gap-2 rounded-lg border border-border bg-card p-2 shadow-lg"
           >
             <button type="button" className={actionClass} onClick={applyUpdate}>
               Update available — reload

@@ -1,6 +1,7 @@
 // Shared formatting + analytics helpers derived from saved sessions.
 
 const MAX_SPLIT_DAYS = 36600;
+const DATE_KEY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 
 function validDate(value) {
   if (value == null || value === '') return null;
@@ -21,6 +22,47 @@ function sessionList(sessions) {
   return Array.isArray(sessions) ? sessions : [];
 }
 
+export function sanitizeDailyDurations(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+
+  return Object.fromEntries(
+    Object.entries(value).filter(([key, seconds]) => {
+      if (!DATE_KEY_PATTERN.test(key) || !validDuration(seconds)) return false;
+      const [year, month, day] = key.split('-').map(Number);
+      return dateKey(new Date(year, month - 1, day)) === key;
+    })
+  );
+}
+
+export function addDurationToDailyTotals(value, startedAt, endedAt, duration) {
+  const totals = sanitizeDailyDurations(value);
+  const start = validDate(startedAt);
+  const end = validDate(endedAt);
+  const safeDuration = validDuration(duration);
+  if (!start || !end || end <= start || safeDuration <= 0) return totals;
+
+  const elapsed = end.getTime() - start.getTime();
+  let cursor = new Date(start);
+  let allocated = 0;
+  while (cursor < end) {
+    const nextMidnight = new Date(
+      cursor.getFullYear(),
+      cursor.getMonth(),
+      cursor.getDate() + 1
+    );
+    const segmentEnd = nextMidnight < end ? nextMidnight : end;
+    const isLast = segmentEnd.getTime() === end.getTime();
+    const seconds = isLast
+      ? Math.max(0, safeDuration - allocated)
+      : safeDuration * ((segmentEnd.getTime() - cursor.getTime()) / elapsed);
+    const key = dateKey(cursor);
+    totals[key] = (totals[key] || 0) + seconds;
+    allocated += seconds;
+    cursor = segmentEnd;
+  }
+  return totals;
+}
+
 // Visits each local calendar day touched by a session exactly once. A valid
 // interval receives the saved duration proportionally; legacy data remains on
 // its completion (timestamp) date.
@@ -29,6 +71,19 @@ function forEachSessionDay(sessions, visit) {
     if (!session || typeof session !== 'object') return;
 
     const duration = validDuration(session.duration);
+    const dailyDurations = sanitizeDailyDurations(session.dailyDurations);
+    const allocatedDuration = Object.values(dailyDurations).reduce(
+      (sum, seconds) => sum + seconds,
+      0
+    );
+    if (allocatedDuration > 0) {
+      Object.entries(dailyDurations).forEach(([key, seconds]) => {
+        const [year, month, day] = key.split('-').map(Number);
+        visit(key, duration * (seconds / allocatedDuration), new Date(year, month - 1, day));
+      });
+      return;
+    }
+
     const start = validDate(session.startedAt);
     const end = validDate(session.endedAt);
 
@@ -159,6 +214,21 @@ export function getSubjectBreakdown(sessions) {
   return Object.entries(map)
     .map(([name, value]) => ({ name, value, pct: total ? value / total : 0 }))
     .sort((a, b) => b.value - a.value);
+}
+
+export function getSubjectTotalsForDate(sessions, ref = new Date()) {
+  const target = dateKey(ref);
+  const totals = {};
+  if (!target) return totals;
+
+  sessionList(sessions).forEach((session) => {
+    const subject =
+      (typeof session?.subject === 'string' && session.subject.trim()) || 'Untagged';
+    forEachSessionDay([session], (key, seconds) => {
+      if (key === target) totals[subject] = (totals[subject] || 0) + seconds;
+    });
+  });
+  return totals;
 }
 
 // Total saved-session seconds that fall in "today" for the given reference date.

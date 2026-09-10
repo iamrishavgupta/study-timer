@@ -7,6 +7,7 @@ import {
   onSnapshot,
   deleteDoc,
   runTransaction,
+  waitForPendingWrites,
 } from 'firebase/firestore';
 import {
   Play,
@@ -34,21 +35,25 @@ import {
   FileText,
   Trash2 as TrashIcon,
   Menu,
+  Cloud,
+  Database,
+  UserRound,
+  Image as ImageIcon,
+  Bell,
 } from 'lucide-react';
 
 import { db } from './firebase';
 import { useAuth } from './AuthContext';
 import Login from './Login';
 import {
-  applySessionTransform,
   deleteAllStoredSessions,
-  deleteStoredSessionsByStorageIds,
   getStoredSessions,
   migrateLegacySessions,
+  queueSessionTransform,
   restoreStoredSessions,
   sessionsForExport,
+  sessionsToCsv,
   subscribeToStoredSessions,
-  updateStoredSessionFields,
 } from '@/lib/sessionStore';
 import {
   clearTimerDraft,
@@ -58,16 +63,14 @@ import {
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Card, CardContent } from '@/components/ui/card';
-import { StopwatchDevice, formatDeviceTime, STOPWATCH_CYAN } from '@/components/StopwatchDevice';
 import { ModeToggle } from '@/components/mode-toggle';
-import { SevenSegmentDisplay } from '@/components/SevenSegmentDisplay';
 import { WeeklyChart } from '@/components/WeeklyChart';
 import { SubjectBreakdown } from '@/components/SubjectBreakdown';
 import { CalendarHeatmap } from '@/components/CalendarHeatmap';
+import { AtmosphericFocusDashboard } from '@/components/AtmosphericFocusDashboard';
 import { useFeedback } from '@/components/feedback/FeedbackProvider';
 import { OnboardingDialog } from '@/components/onboarding/OnboardingDialog';
 import {
-  StopwatchLogo,
   TrendingUpLogo,
   SparklesLogo,
   CalendarLogo,
@@ -75,24 +78,43 @@ import {
   YearLogo,
 } from '@/components/Icons';
 import {
+  addDurationToDailyTotals,
   formatDuration,
   getWeeklyData,
   getStreak,
   getSubjectBreakdown,
+  getSubjectTotalsForDate,
   getUniqueSubjects,
   dateKey,
   sumTodaySessions,
   sumWeekSessions,
   sumMonthSessions,
   sumAllSessions,
+  sanitizeDailyDurations,
 } from '@/lib/stats';
+import {
+  DEFAULT_PREFERENCES,
+  clearPreferences,
+  loadPreferences,
+  savePreferences,
+} from '@/lib/preferences';
+import {
+  WALLPAPERS,
+  WALLPAPER_CATEGORIES,
+  clearWallpaperPreference,
+  getWallpaper,
+  readWallpaperPreference,
+  writeWallpaperPreference,
+} from '@/lib/wallpapers';
 
 const GOAL_PRESETS = [1, 2, 4, 6, 8, 12];
 const WEEKLY_GOAL_PRESETS = [5, 10, 15, 20, 30, 40];
+const TIMER_PRESETS = [
+  { name: 'Math 50m', subject: 'Math', minutes: 50 },
+  { name: 'Reading 25m', subject: 'Reading', minutes: 25 },
+  { name: 'Coding 90m', subject: 'Coding', minutes: 90 },
+];
 const SESSIONS_PREVIEW = 5;
-// Auto-recover only plausible offline gaps; persisted elapsed values may be
-// much larger and are validated independently so long study timers survive.
-const MAX_RECOVERY_GAP_SECONDS = 8 * 3600;
 const MAX_TIMER_ELAPSED_SECONDS = 10 * 365 * 24 * 3600;
 const TIMER_LEASE_MS = 45 * 1000;
 const TAB_ID_STORAGE_KEY = 'study-stopwatch-tab-id';
@@ -111,8 +133,8 @@ function getTabInstanceId() {
 
 const TAB_INSTANCE_ID = getTabInstanceId();
 
-// Default Pomodoro settings (minutes, and how many work sessions before a long break)
-const DEFAULT_POMODORO = { work: 25, shortBreak: 5, longBreak: 15, longBreakEvery: 4 };
+// Default Pomodoro settings in minutes.
+const DEFAULT_POMODORO = { work: 25, shortBreak: 15 };
 
 const clamp = (n, min, max) =>
   Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : min;
@@ -122,6 +144,14 @@ const isFiniteNumber = (value) => typeof value === 'number' && Number.isFinite(v
 const numberInRange = (value, min, max) =>
   isFiniteNumber(value) && value >= min && value <= max;
 const sessionIdKey = (id) => `${typeof id}:${String(id)}`;
+
+function readLocalJson(key, fallback) {
+  try {
+    return JSON.parse(localStorage.getItem(key) || JSON.stringify(fallback));
+  } catch {
+    return fallback;
+  }
+}
 
 function canonicalizeForFingerprint(value) {
   if (Array.isArray(value)) return value.map(canonicalizeForFingerprint);
@@ -139,17 +169,12 @@ const sessionFingerprint = (session) =>
 
 function sanitizePomodoroConfig(value) {
   const source = isPlainObject(value) ? value : {};
+  const isLegacyMultiBreakConfig = 'longBreak' in source || 'longBreakEvery' in source;
   return {
     work: numberInRange(source.work, 1, 180) ? source.work : DEFAULT_POMODORO.work,
-    shortBreak: numberInRange(source.shortBreak, 1, 60)
+    shortBreak: !isLegacyMultiBreakConfig && numberInRange(source.shortBreak, 1, 60)
       ? source.shortBreak
       : DEFAULT_POMODORO.shortBreak,
-    longBreak: numberInRange(source.longBreak, 1, 120)
-      ? source.longBreak
-      : DEFAULT_POMODORO.longBreak,
-    longBreakEvery: numberInRange(source.longBreakEvery, 2, 12)
-      ? Math.floor(source.longBreakEvery)
-      : DEFAULT_POMODORO.longBreakEvery,
   };
 }
 
@@ -192,18 +217,17 @@ const escapeHtml = (str) =>
 
 // Advance Pomodoro phase state by `delta` seconds. Pure (no side effects) so it
 // can be used both by the live timer and to catch up after a reload/crash.
-function advancePomodoro({ pomodoroTime, isBreak, isLongBreak, pomodoroCount }, delta, cfg, loop) {
+function advancePomodoro({ pomodoroTime, isBreak, pomodoroCount }, delta, cfg, loop) {
   const workSecs = cfg.work * 60;
   const shortSecs = cfg.shortBreak * 60;
-  const longSecs = cfg.longBreak * 60;
-  const every = Math.max(1, cfg.longBreakEvery);
 
   let pTime = pomodoroTime;
   let breakState = isBreak;
-  let longState = isLongBreak;
   let count = pomodoroCount;
   let remaining = Math.max(0, delta);
   let focusSecondsConsumed = 0;
+  const focusSlices = [];
+  let elapsedSeconds = 0;
   let running = true;
   let phaseChanged = false;
 
@@ -211,9 +235,10 @@ function advancePomodoro({ pomodoroTime, isBreak, isLongBreak, pomodoroCount }, 
     return {
       pomodoroTime: 0,
       isBreak: breakState,
-      isLongBreak: longState,
+      isLongBreak: false,
       pomodoroCount: count,
       focusSecondsConsumed,
+      focusSlices,
       phaseChanged,
       running: false,
     };
@@ -221,9 +246,13 @@ function advancePomodoro({ pomodoroTime, isBreak, isLongBreak, pomodoroCount }, 
 
   while (remaining > 0) {
     const consumed = Math.min(remaining, pTime);
-    if (!breakState) focusSecondsConsumed += consumed;
+    if (!breakState) {
+      focusSecondsConsumed += consumed;
+      focusSlices.push({ offsetSeconds: elapsedSeconds, duration: consumed });
+    }
     remaining -= consumed;
     pTime -= consumed;
+    elapsedSeconds += consumed;
 
     if (pTime > 0) break;
     phaseChanged = true;
@@ -232,15 +261,13 @@ function advancePomodoro({ pomodoroTime, isBreak, isLongBreak, pomodoroCount }, 
       count += 1;
       if (loop) {
         breakState = true;
-        longState = count % every === 0;
-        pTime = longState ? longSecs : shortSecs;
+        pTime = shortSecs;
       } else {
         running = false;
         break;
       }
     } else {
       breakState = false;
-      longState = false;
       if (loop) {
         pTime = workSecs;
       } else {
@@ -253,12 +280,27 @@ function advancePomodoro({ pomodoroTime, isBreak, isLongBreak, pomodoroCount }, 
   return {
     pomodoroTime: pTime,
     isBreak: breakState,
-    isLongBreak: longState,
+    isLongBreak: false,
     pomodoroCount: count,
     focusSecondsConsumed,
+    focusSlices,
     phaseChanged,
     running,
   };
+}
+
+function addStudySlices(dailyDurations, endedAt, deltaSeconds, slices) {
+  const windowStart = endedAt - deltaSeconds * 1000;
+  return slices.reduce(
+    (totals, slice) =>
+      addDurationToDailyTotals(
+        totals,
+        windowStart + slice.offsetSeconds * 1000,
+        windowStart + (slice.offsetSeconds + slice.duration) * 1000,
+        slice.duration
+      ),
+    dailyDurations
+  );
 }
 
 function App() {
@@ -282,13 +324,52 @@ function App() {
   const [dataLoadError, setDataLoadError] = useState('');
   const [loadAttempt, setLoadAttempt] = useState(0);
   const [syncStatus, setSyncStatus] = useState('saved');
+  const [localSaveStatus, setLocalSaveStatus] = useState('saved');
+  const [isOnline, setIsOnline] = useState(() => navigator.onLine);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [activeFocusPanel, setActiveFocusPanel] = useState(null);
 
   const [time, setTime] = useState(0);
   const [isRunning, setIsRunning] = useState(false);
   const [isPomodoroMode, setIsPomodoroMode] = useState(false);
-  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(true);
+  const [focusViewMode, setFocusViewMode] = useState('unlimited');
+  const [wallpaperId, setWallpaperId] = useState('classic');
+  const [wallpaperCategory, setWallpaperCategory] = useState('All');
   const [sessions, setSessions] = useState([]);
+  const [preferences, setPreferences] = useState(DEFAULT_PREFERENCES);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!user?.uid) return;
+    const legacyWallpaperId = readWallpaperPreference(user.uid);
+    const stored = loadPreferences(user.uid, { wallpaperId: legacyWallpaperId });
+    setPreferences(stored);
+    setWallpaperId(stored.wallpaperId);
+  }, [user?.uid]);
+
+  useEffect(() => {
+    if (user?.uid) savePreferences(user.uid, preferences);
+  }, [preferences, user?.uid]);
+
+  const handleWallpaperChange = (nextWallpaperId) => {
+    const wallpaper = getWallpaper(nextWallpaperId);
+    setWallpaperId(wallpaper.id);
+    writeWallpaperPreference(user?.uid, wallpaper.id);
+    setPreferences((current) => ({ ...current, wallpaperId: wallpaper.id }));
+  };
+
+  const selectedWallpaper = getWallpaper(wallpaperId);
   // Keep both storage generations in memory. The legacy array is retained as
   // rollback data and is never deleted by the client migration.
   const rawSessionsRef = useRef([]);
@@ -315,11 +396,16 @@ function App() {
   const [showAllSessions, setShowAllSessions] = useState(false);
   const [sessionQuery, setSessionQuery] = useState('');
   const [sessionSubjectFilter, setSessionSubjectFilter] = useState('all');
+  const [sessionDateFilter, setSessionDateFilter] = useState('');
   const [sessionSort, setSessionSort] = useState('newest');
   const [dailyGoal, setDailyGoal] = useState(4 * 3600);
   const [showGoalSettings, setShowGoalSettings] = useState(false);
   const [weeklyGoal, setWeeklyGoal] = useState(20 * 3600);
   const [showWeekGoalSettings, setShowWeekGoalSettings] = useState(false);
+
+  useEffect(() => {
+    if (user?.uid) setSessionSubject(loadPreferences(user.uid).lastSubject);
+  }, [user?.uid]);
 
   const [pomodoroTime, setPomodoroTime] = useState(25 * 60);
   const [isBreak, setIsBreak] = useState(false);
@@ -333,9 +419,11 @@ function App() {
 
   const lastTickRef = useRef(null);
   const intervalRef = useRef(null);
+  const timerDailyDurationsRef = useRef({});
   const tabIdRef = useRef(TAB_INSTANCE_ID);
   const ownsTimerLeaseRef = useRef(false);
   const remoteTimerLeaseRef = useRef(null);
+  const cloudDataLoadedRef = useRef(false);
   const importInputRef = useRef(null);
   const mobileMenuRef = useRef(null);
   const audioRef = useRef(new Audio('data:audio/wav;base64,UklGRnoGAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQoGAACBhYqFbF1fdJivrJBhNjVgodDbq2EcBj+a2/LDciUFLIHO8tiJNwgZaLvt559NEAxQp+PwtmMcBjiR1/LMeSwFJHfH8N2QQAoUXrTp66hVFApGn+DyvmwhBSyBzvLYiTcIGWi77eefTRAMUKfj8LZjHAY4ktfyzHksBSR3x/DdkEAKFF606+uoVRQKRp/g8r5sIQUsgc7y2Ik3CBlou+3nn00QDFA='));
@@ -377,6 +465,7 @@ function App() {
   // Load this user's data from Firestore whenever they log in
   useEffect(() => {
     if (!user) {
+      cloudDataLoadedRef.current = false;
       setDataLoaded(false);
       setShowOnboarding(false);
       setLoadedUserId(null);
@@ -386,6 +475,7 @@ function App() {
     }
 
     let cancelled = false;
+    cloudDataLoadedRef.current = false;
     setDataLoaded(false);
     setDataLoadError('');
 
@@ -448,9 +538,6 @@ function App() {
             numberInRange(d.weeklyGoal, 60, 7 * 24 * 3600) ? d.weeklyGoal : 20 * 3600
           );
 
-          // Persisted elapsed time and offline recovery gaps have different
-          // limits: a legitimate long timer must never be discarded merely
-          // because automatic offline catch-up is capped at eight hours.
           const savedElapsed = numberInRange(
             d.timerElapsed,
             0,
@@ -476,14 +563,12 @@ function App() {
               0,
               Math.floor((now.getTime() - d.timerUpdatedAt) / 1000)
             );
-            if (candidateGap <= MAX_RECOVERY_GAP_SECONDS) {
-              gap = candidateGap;
-              resumeRunning = true;
-            }
+            gap = candidateGap;
+            resumeRunning = true;
           }
           let restoredElapsed = savedElapsed + gap;
           ownsTimerLeaseRef.current =
-            resumeRunning && (!lease || lease.tabId === tabIdRef.current);
+            resumeRunning && !anotherTabHasLease;
 
           // Restore the Pomodoro phase, advancing it across the offline gap so
           // it lands in the correct focus/break block after a reload.
@@ -491,8 +576,7 @@ function App() {
           const workSecs = cfg.work * 60;
           const maxPhaseSeconds = Math.max(
             workSecs,
-            cfg.shortBreak * 60,
-            cfg.longBreak * 60
+            cfg.shortBreak * 60
           );
           const loopEnabled =
             typeof d.pomodoroLoop === 'boolean' ? d.pomodoroLoop : true;
@@ -500,7 +584,12 @@ function App() {
             ? d.pomodoroTime
             : workSecs;
           let breakState = d.isBreak === true;
-          let longState = d.isLongBreak === true;
+          let longState = false;
+          if (breakState && d.isLongBreak === true) {
+            pTime = numberInRange(d.pomodoroTime, 0, MAX_TIMER_ELAPSED_SECONDS)
+              ? Math.min(d.pomodoroTime, cfg.shortBreak * 60)
+              : cfg.shortBreak * 60;
+          }
           let count = numberInRange(d.pomodoroCount, 0, 100000)
             ? Math.floor(d.pomodoroCount)
             : 0;
@@ -511,6 +600,7 @@ function App() {
           )
             ? d.pomodoroFocusElapsed
             : count * workSecs + (!breakState ? Math.max(0, workSecs - pTime) : 0);
+          let timerDailyDurations = sanitizeDailyDurations(d.timerDailyDurations);
           let finalRunning = resumeRunning;
 
           if (wasPomodoro && gap > 0) {
@@ -530,7 +620,20 @@ function App() {
             longState = advanced.isLongBreak;
             count = advanced.pomodoroCount;
             focusElapsed += advanced.focusSecondsConsumed;
+            timerDailyDurations = addStudySlices(
+              timerDailyDurations,
+              now.getTime(),
+              gap,
+              advanced.focusSlices
+            );
             finalRunning = finalRunning && advanced.running;
+          } else if (gap > 0) {
+            timerDailyDurations = addDurationToDailyTotals(
+              timerDailyDurations,
+              now.getTime() - gap * 1000,
+              now.getTime(),
+              gap
+            );
           }
 
           const localDraft = loadTimerDraft(user.uid);
@@ -542,9 +645,8 @@ function App() {
             const candidateDraftGap = draftWasRunning
               ? Math.max(0, Math.floor((now.getTime() - localDraft.updatedAt) / 1000))
               : 0;
-            const draftGap =
-              candidateDraftGap <= MAX_RECOVERY_GAP_SECONDS ? candidateDraftGap : 0;
-            finalRunning = draftWasRunning && candidateDraftGap <= MAX_RECOVERY_GAP_SECONDS;
+            const draftGap = candidateDraftGap;
+            finalRunning = draftWasRunning;
             restoredElapsed = numberInRange(
               localDraft.time,
               0,
@@ -557,7 +659,16 @@ function App() {
               ? localDraft.pomodoroTime
               : pTime;
             breakState = localDraft.isBreak === true;
-            longState = localDraft.isLongBreak === true;
+            longState = false;
+            if (breakState && localDraft.isLongBreak === true) {
+              pTime = numberInRange(
+                localDraft.pomodoroTime,
+                0,
+                MAX_TIMER_ELAPSED_SECONDS
+              )
+                ? Math.min(localDraft.pomodoroTime, cfg.shortBreak * 60)
+                : cfg.shortBreak * 60;
+            }
             count = numberInRange(localDraft.pomodoroCount, 0, 100000)
               ? Math.floor(localDraft.pomodoroCount)
               : count;
@@ -568,6 +679,7 @@ function App() {
             )
               ? localDraft.pomodoroFocusElapsed
               : focusElapsed;
+            timerDailyDurations = sanitizeDailyDurations(localDraft.timerDailyDurations);
 
             if (wasPomodoro && draftGap > 0) {
               const advanced = advancePomodoro(
@@ -586,23 +698,62 @@ function App() {
               longState = advanced.isLongBreak;
               count = advanced.pomodoroCount;
               focusElapsed += advanced.focusSecondsConsumed;
+              timerDailyDurations = addStudySlices(
+                timerDailyDurations,
+                now.getTime(),
+                draftGap,
+                advanced.focusSlices
+              );
               finalRunning = finalRunning && advanced.running;
+            } else if (draftGap > 0) {
+              timerDailyDurations = addDurationToDailyTotals(
+                timerDailyDurations,
+                now.getTime() - draftGap * 1000,
+                now.getTime(),
+                draftGap
+              );
             }
 
             ownsTimerLeaseRef.current =
-              finalRunning && (!lease || lease.tabId === tabIdRef.current);
+              !anotherTabHasLease;
+          }
+
+          let restoredViewMode = wasPomodoro
+            ? (breakState ? 'short' : 'focus')
+            : 'unlimited';
+          if (!finalRunning && restoredElapsed === 0 && focusElapsed === 0) {
+            const storedPreferences = loadPreferences(user.uid);
+            restoredViewMode = storedPreferences.lastMode;
+            const preferredConfig = {
+              ...cfg,
+              work: storedPreferences.lastDurationMinutes,
+            };
+            setPomodoroConfig(preferredConfig);
+            wasPomodoro = restoredViewMode === 'focus' || restoredViewMode === 'short';
+            breakState = restoredViewMode === 'short';
+            pTime = breakState
+              ? preferredConfig.shortBreak * 60
+              : preferredConfig.work * 60;
           }
 
           setTime(restoredElapsed);
           setIsPomodoroMode(wasPomodoro);
+          setFocusViewMode(restoredViewMode);
           setPomodoroTime(pTime);
           setIsBreak(breakState);
           setIsLongBreak(longState);
           setPomodoroCount(count);
           setPomodoroFocusElapsed(focusElapsed);
+          timerDailyDurationsRef.current = timerDailyDurations;
           pomodoroCountRef.current = count;
           setIsRunning(finalRunning);
         } else {
+          if (loadTimerDraft(user.uid)) {
+            const localDraftOnly = new Error('LOCAL_TIMER_DRAFT_ONLY');
+            localDraftOnly.code = 'LOCAL_TIMER_DRAFT_ONLY';
+            cloudDataLoadedRef.current = true;
+            throw localDraftOnly;
+          }
           setTime(0);
           legacySessionsRef.current = [];
           legacyMigrationCompleteRef.current = false;
@@ -618,26 +769,129 @@ function App() {
           }
           setBaselineTotal(0);
           setPomodoroLoop(true);
-          setPomodoroConfig(DEFAULT_POMODORO);
+          const storedPreferences = loadPreferences(user.uid);
+          const preferredConfig = {
+            ...DEFAULT_POMODORO,
+            work: storedPreferences.lastDurationMinutes,
+          };
+          setPomodoroConfig(preferredConfig);
           setDailyGoal(4 * 3600);
           setWeeklyGoal(20 * 3600);
-          setIsPomodoroMode(false);
-          setPomodoroTime(DEFAULT_POMODORO.work * 60);
-          setIsBreak(false);
+          const preferredPomodoro =
+            storedPreferences.lastMode === 'focus' || storedPreferences.lastMode === 'short';
+          setIsPomodoroMode(preferredPomodoro);
+          setFocusViewMode(storedPreferences.lastMode);
+          setPomodoroTime(
+            (storedPreferences.lastMode === 'short'
+              ? preferredConfig.shortBreak
+              : preferredConfig.work) * 60
+          );
+          setIsBreak(storedPreferences.lastMode === 'short');
           setIsLongBreak(false);
           setPomodoroCount(0);
           setPomodoroFocusElapsed(0);
+          timerDailyDurationsRef.current = {};
           pomodoroCountRef.current = 0;
           setIsRunning(false);
         }
 
+        cloudDataLoadedRef.current = true;
+        setSyncStatus('saved');
         setLoadedUserId(user.uid);
         setDataLoaded(true);
       } catch (err) {
-        console.error('Failed to load data from Firestore:', err);
+        if (err.code !== 'LOCAL_TIMER_DRAFT_ONLY') {
+          console.error('Failed to load data from Firestore:', err);
+        }
         if (!cancelled) {
-          setDataLoadError('Could not load your saved study data. Check your connection and try again.');
-          setDataLoaded(false);
+          const localDraft = loadTimerDraft(user.uid);
+          if (localDraft) {
+            const now = Date.now();
+            const draftRunning = localDraft.isRunning === true;
+            const draftGap = draftRunning
+              ? Math.max(0, Math.floor((now - localDraft.updatedAt) / 1000))
+              : 0;
+            const cfg = sanitizePomodoroConfig(localDraft.pomodoroConfig);
+            const loopEnabled = localDraft.pomodoroLoop !== false;
+            const wasPomodoro = localDraft.isPomodoroMode === true;
+            let restoredPomodoroTime = numberInRange(
+              localDraft.pomodoroTime,
+              0,
+              Math.max(cfg.work, cfg.shortBreak) * 60
+            )
+              ? localDraft.pomodoroTime
+              : cfg.work * 60;
+            let restoredBreak = localDraft.isBreak === true;
+            let restoredCount = numberInRange(localDraft.pomodoroCount, 0, 100000)
+              ? Math.floor(localDraft.pomodoroCount)
+              : 0;
+            let restoredFocusElapsed = numberInRange(
+              localDraft.pomodoroFocusElapsed,
+              0,
+              MAX_TIMER_ELAPSED_SECONDS
+            )
+              ? localDraft.pomodoroFocusElapsed
+              : 0;
+            let restoredDailyDurations = sanitizeDailyDurations(
+              localDraft.timerDailyDurations
+            );
+            let stillRunning = draftRunning;
+
+            if (wasPomodoro && draftGap > 0) {
+              const advanced = advancePomodoro(
+                {
+                  pomodoroTime: restoredPomodoroTime,
+                  isBreak: restoredBreak,
+                  isLongBreak: false,
+                  pomodoroCount: restoredCount,
+                },
+                draftGap,
+                cfg,
+                loopEnabled
+              );
+              restoredPomodoroTime = advanced.pomodoroTime;
+              restoredBreak = advanced.isBreak;
+              restoredCount = advanced.pomodoroCount;
+              restoredFocusElapsed += advanced.focusSecondsConsumed;
+              restoredDailyDurations = addStudySlices(
+                restoredDailyDurations,
+                now,
+                draftGap,
+                advanced.focusSlices
+              );
+              stillRunning = advanced.running;
+            } else if (draftGap > 0) {
+              restoredDailyDurations = addDurationToDailyTotals(
+                restoredDailyDurations,
+                now - draftGap * 1000,
+                now,
+                draftGap
+              );
+            }
+
+            setTime(localDraft.time + draftGap);
+            setPomodoroConfig(cfg);
+            setPomodoroLoop(loopEnabled);
+            setIsPomodoroMode(wasPomodoro);
+            setFocusViewMode(wasPomodoro ? (restoredBreak ? 'short' : 'focus') : 'unlimited');
+            setPomodoroTime(restoredPomodoroTime);
+            setIsBreak(restoredBreak);
+            setIsLongBreak(false);
+            setPomodoroCount(restoredCount);
+            setPomodoroFocusElapsed(restoredFocusElapsed);
+            timerDailyDurationsRef.current = restoredDailyDurations;
+            pomodoroCountRef.current = restoredCount;
+            ownsTimerLeaseRef.current = stillRunning || cloudDataLoadedRef.current;
+            remoteTimerLeaseRef.current = null;
+            setIsRunning(stillRunning);
+            setLoadedUserId(user.uid);
+            setDataLoaded(true);
+            setDataLoadError('');
+            setSyncStatus('local');
+          } else {
+            setDataLoadError('Could not load your saved study data. Check your connection and try again.');
+            setDataLoaded(false);
+          }
         }
       }
     })();
@@ -664,25 +918,32 @@ function App() {
     isLongBreak,
     pomodoroCount,
     pomodoroFocusElapsed,
+    timerDailyDurations: timerDailyDurationsRef.current,
   };
 
   useEffect(() => {
     if (!user || !dataLoaded) return;
-    saveTimerDraft(user.uid, {
+    const locallySaved = saveTimerDraft(user.uid, {
       time,
       isRunning,
+      pomodoroConfig,
+      pomodoroLoop,
       isPomodoroMode,
       pomodoroTime,
       isBreak,
       isLongBreak,
       pomodoroCount,
       pomodoroFocusElapsed,
+      timerDailyDurations: timerDailyDurationsRef.current,
     });
+    setLocalSaveStatus(locallySaved ? 'saved' : 'error');
   }, [
     user,
     dataLoaded,
     time,
     isRunning,
+    pomodoroConfig,
+    pomodoroLoop,
     isPomodoroMode,
     pomodoroTime,
     isBreak,
@@ -694,7 +955,7 @@ function App() {
   // Persist only the shared fields that actually changed. Keeping these writes
   // narrow prevents a stale tab changing a setting from overwriting sessions.
   const persistShared = useCallback(async (fields) => {
-    if (!user || !dataLoaded || accountDeletionRef.current) return;
+    if (!user || !dataLoaded || !cloudDataLoadedRef.current || accountDeletionRef.current) return;
     setSyncStatus('saving');
     try {
       await setDoc(doc(db, 'users', user.uid), fields, { merge: true });
@@ -719,15 +980,26 @@ function App() {
       setSyncStatus('saving');
 
       try {
-        const committedSessions = await applySessionTransform(
+        const { sessions: queuedSessions, completion } = queueSessionTransform(
           db,
           user.uid,
+          rawSessionsRef.current,
           transform,
-          extraFields
+          extraFields,
+          stateRef.current
         );
-        syncSessionsFromRemote(committedSessions);
-        setSyncStatus('saved');
-        return committedSessions;
+        syncSessionsFromRemote(queuedSessions);
+        setSyncStatus(navigator.onLine ? 'saving' : 'local');
+        completion.then(
+          () => {
+            if (navigator.onLine) setSyncStatus('saved');
+          },
+          (error) => {
+            setSyncStatus('error');
+            console.error('Queued session synchronization failed:', error);
+          }
+        );
+        return queuedSessions;
       } catch (error) {
         setSyncStatus('error');
         throw error;
@@ -741,37 +1013,53 @@ function App() {
 
   const acquireTimerLease = useCallback(async () => {
     if (!user || !dataLoaded) throw new Error('Timer data is not ready.');
+    if (!cloudDataLoadedRef.current || !navigator.onLine) {
+      ownsTimerLeaseRef.current = true;
+      remoteTimerLeaseRef.current = null;
+      setSyncStatus('local');
+      return;
+    }
     const userRef = doc(db, 'users', user.uid);
     const now = Date.now();
     const lease = { tabId: tabIdRef.current, expiresAt: now + TIMER_LEASE_MS };
 
-    await runTransaction(db, async (transaction) => {
-      const snapshot = await transaction.get(userRef);
-      const current = snapshot.exists() ? snapshot.data().activeTimerLease : null;
-      const heldByAnotherTab =
-        isPlainObject(current) &&
-        current.tabId !== tabIdRef.current &&
-        isFiniteNumber(current.expiresAt) &&
-        current.expiresAt > now;
-      if (heldByAnotherTab) throw new Error('TIMER_LEASE_HELD');
-      transaction.set(userRef, { activeTimerLease: lease }, { merge: true });
-    });
+    try {
+      await runTransaction(db, async (transaction) => {
+        const snapshot = await transaction.get(userRef);
+        const current = snapshot.exists() ? snapshot.data().activeTimerLease : null;
+        const heldByAnotherTab =
+          isPlainObject(current) &&
+          current.tabId !== tabIdRef.current &&
+          isFiniteNumber(current.expiresAt) &&
+          current.expiresAt > now;
+        if (heldByAnotherTab) throw new Error('TIMER_LEASE_HELD');
+        transaction.set(userRef, { activeTimerLease: lease }, { merge: true });
+      });
+    } catch (error) {
+      if (error.message === 'TIMER_LEASE_HELD') throw error;
+      ownsTimerLeaseRef.current = true;
+      remoteTimerLeaseRef.current = null;
+      setSyncStatus('local');
+      return;
+    }
 
     ownsTimerLeaseRef.current = true;
     remoteTimerLeaseRef.current = lease;
   }, [user, dataLoaded]);
 
   // Timer/phase fields are written only by the tab holding the active lease.
-  const persistTimer = useCallback(async () => {
+  const persistTimer = useCallback(async (overrides = {}) => {
     if (
       !user ||
       !dataLoaded ||
+      !cloudDataLoadedRef.current ||
       accountDeletionRef.current ||
       !ownsTimerLeaseRef.current
     ) {
-      return;
+      return true;
     }
-    const s = stateRef.current;
+    const s = { ...stateRef.current, ...overrides };
+    setSyncStatus('saving');
     try {
       await setDoc(
         doc(db, 'users', user.uid),
@@ -785,6 +1073,7 @@ function App() {
           isLongBreak: s.isLongBreak,
           pomodoroCount: s.pomodoroCount,
           pomodoroFocusElapsed: s.pomodoroFocusElapsed,
+          timerDailyDurations: s.timerDailyDurations,
           activeTimerLease: s.isRunning
             ? { tabId: tabIdRef.current, expiresAt: Date.now() + TIMER_LEASE_MS }
             : null,
@@ -795,8 +1084,12 @@ function App() {
         ownsTimerLeaseRef.current = false;
         remoteTimerLeaseRef.current = null;
       }
+      setSyncStatus('saved');
+      return true;
     } catch (err) {
+      setSyncStatus('local');
       console.error('Failed to save timer to Firestore:', err);
+      return false;
     }
   }, [user, dataLoaded]);
 
@@ -828,10 +1121,30 @@ function App() {
   }, [pomodoroConfig, pomodoroLoop]);
 
   useEffect(() => {
-    const handler = () => persistTimer();
+    const handler = () => {
+      if (user && dataLoaded) saveTimerDraft(user.uid, stateRef.current);
+      persistTimer();
+    };
     window.addEventListener('beforeunload', handler);
-    return () => window.removeEventListener('beforeunload', handler);
-  }, [persistTimer]);
+    window.addEventListener('pagehide', handler);
+    return () => {
+      window.removeEventListener('beforeunload', handler);
+      window.removeEventListener('pagehide', handler);
+    };
+  }, [user, dataLoaded, persistTimer]);
+
+  useEffect(() => {
+    if (!user) return;
+    const retryCloudSync = () => {
+      if (!cloudDataLoadedRef.current) {
+        setLoadAttempt((attempt) => attempt + 1);
+      } else if (ownsTimerLeaseRef.current) {
+        persistTimer();
+      }
+    };
+    window.addEventListener('online', retryCloudSync);
+    return () => window.removeEventListener('online', retryCloudSync);
+  }, [user, dataLoaded, persistTimer]);
 
   // Live reconciliation from other tabs/devices. Only the shared source-of-truth
   // fields are pulled in (per-field, so we don't clobber local unsaved edits or
@@ -889,7 +1202,11 @@ function App() {
     return subscribeToStoredSessions(
       db,
       user.uid,
-      syncSessionsFromRemote,
+      (storedSessions, metadata) => {
+        syncSessionsFromRemote(storedSessions);
+        if (metadata.hasPendingWrites) setSyncStatus('local');
+        else if (!metadata.fromCache) setSyncStatus('saved');
+      },
       (error) => console.error('Realtime session synchronization failed:', error)
     );
   }, [user, dataLoaded, syncSessionsFromRemote]);
@@ -917,6 +1234,7 @@ function App() {
       if (deltaSecs <= 0) return;
 
       setTime((prev) => prev + deltaSecs);
+      const endedAt = Date.now();
 
       if (isPomodoroMode) {
         const advanced = advancePomodoro(
@@ -935,18 +1253,48 @@ function App() {
         setIsBreak(advanced.isBreak);
         setIsLongBreak(advanced.isLongBreak);
         setPomodoroFocusElapsed((previous) => previous + advanced.focusSecondsConsumed);
+        timerDailyDurationsRef.current = addStudySlices(
+          timerDailyDurationsRef.current,
+          endedAt,
+          deltaSecs,
+          advanced.focusSlices
+        );
         if (advanced.pomodoroCount !== pomodoroCountRef.current) {
           pomodoroCountRef.current = advanced.pomodoroCount;
           setPomodoroCount(advanced.pomodoroCount);
         }
         if (!advanced.running) setIsRunning(false);
         if (advanced.phaseChanged) {
-          try {
-            audioRef.current.play().catch(() => {});
-          } catch {
-            // Audio is optional; browsers may block playback without interaction.
+          if (preferences.soundEnabled) {
+            try {
+              audioRef.current.play().catch(() => {});
+            } catch {
+              // Audio is optional; browsers may block playback without interaction.
+            }
+          }
+          if (preferences.vibrationEnabled && navigator.vibrate) {
+            navigator.vibrate([120, 80, 120]);
+          }
+          if (
+            preferences.timerNotificationsEnabled &&
+            'Notification' in window &&
+            Notification.permission === 'granted'
+          ) {
+            new Notification(advanced.isBreak ? 'Break time' : 'Ready to focus', {
+              body: advanced.isBreak
+                ? 'Your focus interval is complete.'
+                : 'Your short break is complete.',
+              tag: 'study-timer-phase',
+            });
           }
         }
+      } else {
+        timerDailyDurationsRef.current = addDurationToDailyTotals(
+          timerDailyDurationsRef.current,
+          endedAt - deltaSecs * 1000,
+          endedAt,
+          deltaSecs
+        );
       }
     },
     [
@@ -956,6 +1304,9 @@ function App() {
       isLongBreak,
       pomodoroLoop,
       pomodoroConfig,
+      preferences.soundEnabled,
+      preferences.timerNotificationsEnabled,
+      preferences.vibrationEnabled,
     ]
   );
 
@@ -1027,6 +1378,26 @@ function App() {
     if (ownsTimerLeaseRef.current) setIsRunning(false);
   };
 
+  const handleLogout = async () => {
+    setMobileMenuOpen(false);
+    if (isRunning && ownsTimerLeaseRef.current) {
+      setIsRunning(false);
+      const timerStopped = await persistTimer({ isRunning: false });
+      if (!timerStopped) {
+        setIsRunning(true);
+        alert('Could not stop the timer safely. Check your connection and try logging out again.');
+        return;
+      }
+    }
+
+    try {
+      await logout();
+    } catch (error) {
+      console.error('Logout failed:', error);
+      alert('Could not log out. Check your connection and try again.');
+    }
+  };
+
   const handleReset = async () => {
     const lease = remoteTimerLeaseRef.current;
     if (
@@ -1053,6 +1424,7 @@ function App() {
     setIsLongBreak(false);
     setPomodoroCount(0);
     setPomodoroFocusElapsed(0);
+    timerDailyDurationsRef.current = {};
     pomodoroCountRef.current = 0;
     clearTimerDraft(user?.uid);
     // Persist the cleared timer so a reload doesn't resume a stale value.
@@ -1076,17 +1448,14 @@ function App() {
       return false;
     }
 
-    sessionMutationRef.current = true;
-    setSessionMutationPending(true);
-    setSyncStatus('saving');
     try {
-      await deleteStoredSessionsByStorageIds(
-        db,
-        user.uid,
-        capturedStorageIds,
+      const captured = new Set(capturedStorageIds);
+      await mutateSessionsTransaction(
+        (currentSessions) => currentSessions.filter(
+          (session) => !captured.has(session.__storageId)
+        ),
         extraFields
       );
-      setSyncStatus('saved');
       return true;
     } catch (err) {
       setSyncStatus('error');
@@ -1095,9 +1464,6 @@ function App() {
         'The operation may be partially complete if it contained hundreds of sessions. Server data will refresh automatically, and retrying is safe.'
       );
       return false;
-    } finally {
-      sessionMutationRef.current = false;
-      setSessionMutationPending(false);
     }
   };
 
@@ -1263,22 +1629,34 @@ function App() {
   // --- Backup / restore / account ---
 
   const handleExportJSON = () => {
+    const exportedSessions = sessionsForExport(
+      rawSessionsRef.current,
+      legacySessionsRef.current,
+      normalizeSessionForDisplay,
+      legacyMigrationCompleteRef.current
+    );
     const data = {
       app: 'study-stopwatch',
-      version: 1,
+      version: 2,
       exportedAt: new Date().toISOString(),
       email: user?.email ?? null,
-      sessions: sessionsForExport(
-        rawSessionsRef.current,
-        legacySessionsRef.current,
-        normalizeSessionForDisplay,
-        legacyMigrationCompleteRef.current
-      ),
+      storage: {
+        firebase: ['account', 'sessions', 'goals', 'Pomodoro settings', 'timer sync state'],
+        offlineCache: 'Firebase-backed study data is also cached by this browser for offline use.',
+        localDevice: ['timer recovery draft', 'preferences', 'wallpaper', 'Today’s Plan'],
+        tracking: 'No analytics or advertising trackers are installed.',
+      },
+      sessions: exportedSessions,
       baselineTotal,
       dailyGoal,
       weeklyGoal,
       pomodoroLoop,
       pomodoroConfig,
+      localDevice: {
+        preferences,
+        timerRecovery: loadTimerDraft(user?.uid),
+        todaysPlan: readLocalJson(`study-focus-tasks:${user?.uid}`, []),
+      },
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -1286,6 +1664,22 @@ function App() {
     a.href = url;
     a.download = `study-stopwatch-backup-${dateKey(new Date())}.json`;
     a.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportCSV = () => {
+    const data = sessionsForExport(
+      rawSessionsRef.current,
+      legacySessionsRef.current,
+      normalizeSessionForDisplay,
+      legacyMigrationCompleteRef.current
+    );
+    const blob = new Blob([sessionsToCsv(data)], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `study-sessions-${dateKey(new Date())}.csv`;
+    link.click();
     URL.revokeObjectURL(url);
   };
 
@@ -1487,6 +1881,10 @@ function App() {
   };
 
   const handleDeleteAccount = async () => {
+    if (!navigator.onLine) {
+      showWarning('Reconnect before deleting your account so Firebase can confirm every record was removed.');
+      return;
+    }
     const confirmed = await confirmAction({
       title: 'Permanently delete account?',
       message: 'This permanently deletes your account and all study data. This cannot be undone.',
@@ -1525,6 +1923,7 @@ function App() {
     if (usesPassword && !password) return;
 
     try {
+      await waitForPendingWrites(db);
       // Reauthenticate before touching Firestore. Cancellation or failure leaves
       // every existing session and account record unchanged.
       await reauthenticateAccount(password);
@@ -1547,6 +1946,11 @@ function App() {
       await deleteDoc(userRef);
       dataDeleted = true;
       await deleteAccount();
+      clearTimerDraft(user.uid);
+      clearPreferences(user.uid);
+      clearWallpaperPreference(user.uid);
+      localStorage.removeItem(`study-focus-tasks:${user.uid}`);
+      localStorage.removeItem(`study-stopwatch:daily-reminder:${user.uid}`);
       // onAuthStateChanged will drop us back to the login screen.
     } catch (err) {
       console.error('Account deletion failed:', err);
@@ -1581,10 +1985,10 @@ function App() {
   };
 
   const handleSaveSession = async () => {
-    if (saveInFlightRef.current) return;
+    if (saveInFlightRef.current) return false;
     if (!user || loadedUserId !== user.uid) {
       alert('Your saved data is still loading. Please try again in a moment.');
-      return;
+      return false;
     }
 
     const workSecs = pomodoroConfig.work * 60;
@@ -1594,19 +1998,35 @@ function App() {
 
     if (sessionTime <= 0) {
       alert('Please run the timer before saving a session!');
-      return;
+      return false;
     }
 
     const normalizedName = sessionName.trim();
     const normalizedSubject = sessionSubject.trim();
     if (normalizedName.length > 200 || normalizedSubject.length > 100) {
       alert('Session names must be 200 characters or fewer and subjects 100 or fewer.');
-      return;
+      return false;
     }
+
+    if (isRunning) setIsRunning(false);
 
     const endedAt = new Date();
     const elapsedWallSeconds = Math.max(time, sessionTime);
     const startedAt = new Date(endedAt.getTime() - elapsedWallSeconds * 1000);
+    let dailyDurations = sanitizeDailyDurations(timerDailyDurationsRef.current);
+    const trackedDuration = Object.values(dailyDurations).reduce(
+      (sum, duration) => sum + duration,
+      0
+    );
+    if (trackedDuration < sessionTime) {
+      const untrackedDuration = sessionTime - trackedDuration;
+      dailyDurations = addDurationToDailyTotals(
+        dailyDurations,
+        endedAt.getTime() - untrackedDuration * 1000,
+        endedAt,
+        untrackedDuration
+      );
+    }
     const newSession = {
       id: globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random()}`,
       name: normalizedName || `Study Session ${sessions.length + 1}`,
@@ -1616,6 +2036,7 @@ function App() {
       endedAt: endedAt.toISOString(),
       timestamp: endedAt.toISOString(),
       timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
+      dailyDurations,
     };
 
     saveInFlightRef.current = true;
@@ -1633,7 +2054,6 @@ function App() {
 
       setTime(0);
       setSessionName('');
-      setSessionSubject('');
       setShowNameInput(false);
       setIsRunning(false);
       setPomodoroTime(workSecs);
@@ -1641,12 +2061,15 @@ function App() {
       setIsLongBreak(false);
       setPomodoroCount(0);
       setPomodoroFocusElapsed(0);
+      timerDailyDurationsRef.current = {};
       pomodoroCountRef.current = 0;
       clearTimerDraft(user.uid);
       setTimeout(() => persistTimer(), 0);
+      return true;
     } catch (err) {
       console.error('Failed to save study session:', err);
       alert('The session was not saved. Check your connection and press Save again.');
+      return false;
     } finally {
       saveInFlightRef.current = false;
       setIsSavingSession(false);
@@ -1667,6 +2090,7 @@ function App() {
     setIsPomodoroMode(nextMode);
     setTime(0);
     setPomodoroFocusElapsed(0);
+    timerDailyDurationsRef.current = {};
     if (nextMode) {
       setPomodoroTime(pomodoroConfig.work * 60);
       setIsBreak(false);
@@ -1680,13 +2104,50 @@ function App() {
     setPomodoroLoop(!pomodoroLoop);
   };
 
+  const handleFocusViewModeChange = (nextMode) => {
+    if (nextMode === 'clock') {
+      setFocusViewMode('clock');
+      setPreferences((current) => ({ ...current, lastMode: 'clock' }));
+      return;
+    }
+    if (isRunning && nextMode !== focusViewMode) {
+      showWarning('Pause the timer before changing focus modes.');
+      return;
+    }
+    if (nextMode === 'unlimited') {
+      if (isPomodoroMode && pomodoroFocusElapsed > 0) {
+        showWarning('Save or reset the current Pomodoro session before switching to Stopwatch.');
+        return;
+      }
+      setIsPomodoroMode(false);
+      setFocusViewMode('unlimited');
+      setIsBreak(false);
+      setIsLongBreak(false);
+      setPreferences((current) => ({ ...current, lastMode: 'unlimited' }));
+      return;
+    }
+    if (!isPomodoroMode && time > 0) {
+      showWarning('Save or reset the current stopwatch before starting a Pomodoro.');
+      return;
+    }
+
+    setIsPomodoroMode(true);
+    setFocusViewMode(nextMode);
+    setIsBreak(nextMode !== 'focus');
+    setIsLongBreak(false);
+    setPomodoroTime(
+      (nextMode === 'focus'
+        ? pomodoroConfig.work
+        : pomodoroConfig.shortBreak) * 60
+    );
+      setPreferences((current) => ({ ...current, lastMode: nextMode }));
+  };
+
   const updatePomodoroConfig = (patch) => {
     setPomodoroConfig((prev) => {
       const next = {
         work: clamp(patch.work ?? prev.work, 1, 180),
         shortBreak: clamp(patch.shortBreak ?? prev.shortBreak, 1, 60),
-        longBreak: clamp(patch.longBreak ?? prev.longBreak, 1, 120),
-        longBreakEvery: clamp(patch.longBreakEvery ?? prev.longBreakEvery, 2, 12),
       };
       // Only reset an untouched idle work phase. Changing settings while a
       // paused session has focus time must never discard that unsaved work.
@@ -1696,9 +2157,106 @@ function App() {
         setPomodoroFocusElapsed(0);
         pomodoroCountRef.current = 0;
       }
+      setPreferences((current) => ({
+        ...current,
+        lastDurationMinutes: next.work,
+      }));
       return next;
     });
   };
+
+  const applyTimerPreset = (preset) => {
+    if (isRunning || time > 0 || pomodoroFocusElapsed > 0) {
+      showWarning('Save or reset the current timer before applying a preset.');
+      return;
+    }
+    setPomodoroConfig((current) => ({ ...current, work: preset.minutes }));
+    setPomodoroTime(preset.minutes * 60);
+    setIsPomodoroMode(true);
+    setFocusViewMode('focus');
+    setIsBreak(false);
+    setSessionSubject(preset.subject);
+    setPreferences((current) => ({
+      ...current,
+      lastMode: 'focus',
+      lastSubject: preset.subject,
+      lastDurationMinutes: preset.minutes,
+    }));
+    showSuccess(`${preset.name} is ready.`);
+  };
+
+  const handleSubjectChange = (value) => {
+    setSessionSubject(value);
+    setPreferences((current) => ({ ...current, lastSubject: value }));
+  };
+
+  const setPreference = (key, value) => {
+    setPreferences((current) => ({ ...current, [key]: value }));
+  };
+
+  const toggleTimerNotifications = async () => {
+    if (preferences.timerNotificationsEnabled) {
+      setPreference('timerNotificationsEnabled', false);
+      return;
+    }
+    if (!('Notification' in window)) {
+      showWarning('Browser notifications are not supported here.');
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission === 'granted') {
+      setPreference('timerNotificationsEnabled', true);
+      showSuccess('Timer notifications enabled.');
+    } else {
+      showWarning('Notifications remain off. Browser permission was not granted.');
+    }
+  };
+
+  const toggleDailyReminder = async () => {
+    if (preferences.dailyReminderEnabled) {
+      setPreference('dailyReminderEnabled', false);
+      return;
+    }
+    if (!('Notification' in window)) {
+      showWarning('Browser notifications are not supported here.');
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission === 'granted') {
+      setPreference('dailyReminderEnabled', true);
+      showSuccess('Daily reminder enabled while this app is open.');
+    } else {
+      showWarning('The daily reminder remains off.');
+    }
+  };
+
+  useEffect(() => {
+    if (
+      !preferences.dailyReminderEnabled ||
+      !user?.uid ||
+      !('Notification' in window)
+    ) return undefined;
+    const checkReminder = () => {
+      if (Notification.permission !== 'granted') return;
+      const now = new Date();
+      const currentTime = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const today = dateKey(now);
+      const reminderKey = `study-stopwatch:daily-reminder:${user.uid}`;
+      if (
+        currentTime === preferences.dailyReminderTime &&
+        localStorage.getItem(reminderKey) !== today
+      ) {
+        new Notification('Ready for a focus session?', {
+          body: 'Open your plan and choose the next subject.',
+          tag: 'study-timer-daily-reminder',
+        });
+        localStorage.setItem(reminderKey, today);
+      }
+    };
+    checkReminder();
+    const interval = window.setInterval(checkReminder, 30000);
+    return () => window.clearInterval(interval);
+  }, [preferences.dailyReminderEnabled, preferences.dailyReminderTime, user?.uid]);
 
   const deleteSession = async (session) => {
     if (!session?.__storageId) {
@@ -1717,7 +2275,7 @@ function App() {
     await deleteCapturedSessions([session.__storageId], 'Failed to delete session:');
   };
 
-  // Keyboard shortcuts: Space = start/pause, Shift+R = reset, F = focus, Esc = exit focus.
+  // Keyboard shortcuts: Space = start/pause, R = reset, F = browser fullscreen.
   useEffect(() => {
     if (!user) return;
 
@@ -1730,24 +2288,28 @@ function App() {
 
       const key = e.key.toLowerCase();
       if (e.code === 'Space' || key === ' ') {
+        if (focusViewMode === 'clock' && isFullscreen) return;
         e.preventDefault();
         if (isRunning) handlePause();
         else handleStart();
-      } else if (key === 'r' && e.shiftKey) {
+      } else if (key === 'r') {
+        if (focusViewMode === 'clock' && isFullscreen) return;
         e.preventDefault();
         handleReset();
       } else if (key === 'f') {
         e.preventDefault();
-        setIsFullscreen((v) => !v);
-      } else if (key === 'escape' && isFullscreen) {
-        setIsFullscreen(false);
+        if (document.fullscreenElement) {
+          document.exitFullscreen().catch(() => {});
+        } else {
+          document.documentElement.requestFullscreen().catch(() => {});
+        }
       }
     };
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, isRunning, isFullscreen, pomodoroConfig]);
+  }, [user, isRunning, isFullscreen, focusViewMode, pomodoroConfig]);
 
   const startEditSession = (session) => {
     if (!session.__storageId) {
@@ -1778,27 +2340,17 @@ function App() {
       return;
     }
 
-    sessionMutationRef.current = true;
-    setSessionMutationPending(true);
-    setSyncStatus('saving');
     try {
-      await updateStoredSessionFields(db, user.uid, editingId, (remoteSession) => ({
-        name:
-          name ||
-          (typeof remoteSession.name === 'string'
-            ? remoteSession.name
-            : 'Study Session'),
-        subject,
-      }));
-      setSyncStatus('saved');
+      await mutateSessionsTransaction((currentSessions) => currentSessions.map(
+        (session) => session.__storageId === editingId
+          ? { ...session, name: name || session.name || 'Study Session', subject }
+          : session
+      ));
       cancelEditSession();
     } catch (err) {
       setSyncStatus('error');
       console.error('Failed to edit session:', err);
       alert('The edit was not saved. Your existing session was left unchanged.');
-    } finally {
-      sessionMutationRef.current = false;
-      setSessionMutationPending(false);
     }
   };
 
@@ -1822,6 +2374,10 @@ function App() {
     () => [...uniqueSubjects, ...(hasUntagged ? ['Untagged'] : [])],
     [hasUntagged, uniqueSubjects]
   );
+  const todaySubjectTotals = useMemo(() => {
+    void clockTick;
+    return getSubjectTotalsForDate(sessions);
+  }, [clockTick, sessions]);
 
   const query = sessionQuery.trim().toLowerCase();
   const filteredSessions = useMemo(() => {
@@ -1841,16 +2397,35 @@ function App() {
           subject.toLowerCase().includes(query);
         const matchesSubject =
           sessionSubjectFilter === 'all' || subject === sessionSubjectFilter;
-        return matchesQuery && matchesSubject;
+        const matchesDate =
+          !sessionDateFilter || dateKey(session.timestamp) === sessionDateFilter;
+        return matchesQuery && matchesSubject && matchesDate;
       })
       .sort(sessionSorters[sessionSort] || sessionSorters.newest);
-  }, [query, sessionSort, sessionSubjectFilter, sessions]);
+  }, [query, sessionDateFilter, sessionSort, sessionSubjectFilter, sessions]);
 
   const filtersActive =
-    query !== '' || sessionSubjectFilter !== 'all' || sessionSort !== 'newest';
+    query !== '' || sessionSubjectFilter !== 'all' || sessionDateFilter !== '' || sessionSort !== 'newest';
   const visibleSessions = useMemo(
     () => showAllSessions ? filteredSessions : filteredSessions.slice(0, SESSIONS_PREVIEW),
     [filteredSessions, showAllSessions]
+  );
+  const visibleSessionRows = useMemo(
+    () => visibleSessions.map((session, index) => {
+      const key = dateKey(session.timestamp);
+      return {
+        session,
+        dateLabel: key !== dateKey(visibleSessions[index - 1]?.timestamp)
+          ? new Date(session.timestamp).toLocaleDateString(undefined, {
+              weekday: 'long',
+              month: 'long',
+              day: 'numeric',
+              year: 'numeric',
+            })
+          : '',
+      };
+    }),
+    [visibleSessions]
   );
 
   // Single source of truth: period totals come from saved sessions, plus the
@@ -1875,6 +2450,273 @@ function App() {
   const goalReached = goalProgress >= 1;
   const weekProgress = weeklyGoal > 0 ? weekTime / weeklyGoal : 0;
   const weekGoalReached = weekProgress >= 1;
+
+  const focusPanelContent = {
+    overview: (
+      <div className="space-y-4">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
+          {[
+            ['Today', formatDuration(todayTime), handleResetToday],
+            ['This week', formatDuration(weekTime), handleResetWeek],
+            ['This month', formatDuration(monthTime), handleResetMonth],
+            ['All time', formatDuration(totalTime), handleResetTotal],
+          ].map(([label, value, onReset]) => (
+            <div key={label} className="focus-panel-stat">
+              <span>{label}</span>
+              <strong>{value}</strong>
+              <button type="button" onClick={onReset} aria-label={`Reset ${label.toLowerCase()}`} title={`Reset ${label.toLowerCase()}`}>
+                <RotateCcw className="size-3.5" />
+              </button>
+            </div>
+          ))}
+        </div>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <WeeklyChart data={weeklyData} />
+          <SubjectBreakdown data={subjectBreakdown} />
+        </div>
+        <CalendarHeatmap
+          sessions={sessions}
+          onSelectDate={(selectedDate) => {
+            setSessionDateFilter(selectedDate);
+            setActiveFocusPanel('sessions');
+          }}
+        />
+      </div>
+    ),
+    sessions: (
+      <div className="space-y-4">
+        <div className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto_auto]">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-3 top-1/2 size-4 -translate-y-1/2 text-white/40" />
+            <Input value={sessionQuery} onChange={(event) => setSessionQuery(event.target.value)} placeholder="Search sessions" className="pl-9" />
+          </div>
+          <select value={sessionSubjectFilter} onChange={(event) => setSessionSubjectFilter(event.target.value)} className="h-10 border border-white/15 px-3 text-sm" aria-label="Filter by subject">
+            <option value="all">All subjects</option>
+            {subjectFilterOptions.map((subject) => <option key={subject} value={subject}>{subject}</option>)}
+          </select>
+          <input type="date" value={sessionDateFilter} onChange={(event) => setSessionDateFilter(event.target.value)} className="h-10 border border-white/15 px-3 text-sm" aria-label="Filter by date" />
+          <select value={sessionSort} onChange={(event) => setSessionSort(event.target.value)} className="h-10 border border-white/15 px-3 text-sm" aria-label="Sort sessions">
+            <option value="newest">Newest first</option>
+            <option value="oldest">Oldest first</option>
+            <option value="longest">Longest</option>
+            <option value="shortest">Shortest</option>
+            <option value="name">Name A-Z</option>
+          </select>
+        </div>
+        {filtersActive && (
+          <Button variant="ghost" size="sm" onClick={() => { setSessionQuery(''); setSessionSubjectFilter('all'); setSessionDateFilter(''); setSessionSort('newest'); }}>
+            Clear filters
+          </Button>
+        )}
+        <div className="divide-y divide-white/10 border-y border-white/10">
+          {visibleSessions.length === 0 ? (
+            <p className="py-12 text-center text-sm text-white/45">No saved sessions match these filters.</p>
+          ) : visibleSessionRows.map(({ session, dateLabel }) => (
+            <React.Fragment key={session.__storageId || sessionIdKey(session.id)}>
+              {dateLabel && <h3 className="pt-4 text-xs font-semibold uppercase tracking-wider text-white/45">{dateLabel}</h3>}
+              <div className="flex flex-wrap items-center gap-3 py-3">
+              {editingId === session.__storageId ? (
+                <>
+                  <Input value={editName} onChange={(event) => setEditName(event.target.value)} placeholder="Session name" className="min-w-48 flex-1" />
+                  <Input value={editSubject} onChange={(event) => setEditSubject(event.target.value)} placeholder="Subject" className="sm:max-w-44" />
+                  <Button size="icon" variant="ghost" onClick={saveEditSession} aria-label="Save session changes"><Check /></Button>
+                  <Button size="icon" variant="ghost" onClick={cancelEditSession} aria-label="Cancel editing"><X /></Button>
+                </>
+              ) : (
+                <>
+                  <div className="min-w-0 flex-1">
+                    <p className="truncate text-sm font-semibold text-white/90">{session.name}</p>
+                    <p className="mt-0.5 text-xs text-white/40">{session.subject || 'Untagged'} · {new Date(session.timestamp).toLocaleString()}</p>
+                  </div>
+                  <span className="font-mono text-sm text-white/70">{formatDuration(session.duration)}</span>
+                  <Button size="icon" variant="ghost" onClick={() => startEditSession(session)} aria-label={`Edit ${session.name}`}><Pencil /></Button>
+                  <Button size="icon" variant="ghost" onClick={() => deleteSession(session)} aria-label={`Delete ${session.name}`}><Trash2 /></Button>
+                </>
+              )}
+              </div>
+            </React.Fragment>
+          ))}
+        </div>
+        {filteredSessions.length > SESSIONS_PREVIEW && (
+          <Button variant="outline" size="sm" onClick={() => setShowAllSessions((value) => !value)}>
+            {showAllSessions ? 'Show fewer sessions' : `Show all ${filteredSessions.length} sessions`}
+          </Button>
+        )}
+      </div>
+    ),
+    wallpaper: (
+      <div className="focus-settings-grid">
+        <section className="focus-settings-section focus-wallpaper-section lg:col-span-2">
+          <div className="focus-settings-heading">
+            <ImageIcon aria-hidden="true" />
+            <div>
+              <p className="focus-panel-kicker">Room atmosphere</p>
+              <h3>Wallpaper</h3>
+            </div>
+          </div>
+          <div className="focus-wallpaper-filters" aria-label="Wallpaper categories">
+            {WALLPAPER_CATEGORIES.map((category) => (
+              <button
+                key={category}
+                type="button"
+                aria-pressed={wallpaperCategory === category}
+                className={wallpaperCategory === category ? 'is-active' : ''}
+                onClick={() => setWallpaperCategory(category)}
+              >
+                {category}
+              </button>
+            ))}
+          </div>
+          <div className="focus-wallpaper-grid" role="radiogroup" aria-label="Focus room wallpaper">
+            {WALLPAPERS.filter((wallpaper) =>
+              wallpaperCategory === 'All' || wallpaper.category === wallpaperCategory
+            ).map((wallpaper) => (
+              <button
+                key={wallpaper.id}
+                type="button"
+                role="radio"
+                aria-checked={wallpaperId === wallpaper.id}
+                className={`focus-wallpaper-option ${wallpaperId === wallpaper.id ? 'is-active' : ''}`}
+                onClick={() => handleWallpaperChange(wallpaper.id)}
+              >
+                <img src={wallpaper.src} alt="" loading="lazy" />
+                <span><small>{wallpaper.category}</small>{wallpaper.name}</span>
+                {wallpaperId === wallpaper.id && <Check aria-hidden="true" />}
+              </button>
+            ))}
+          </div>
+        </section>
+      </div>
+    ),
+    settings: (
+      <div className="focus-settings-grid grid lg:grid-cols-2">
+        <section className="focus-settings-section">
+          <div className="focus-settings-heading">
+            <Target aria-hidden="true" />
+            <div>
+              <p className="focus-panel-kicker">Study targets</p>
+              <h3>Goals</h3>
+            </div>
+          </div>
+          <p className="focus-panel-label">Daily goal</p>
+          <div className="focus-setting-choices">
+            {GOAL_PRESETS.map((hours) => <button key={hours} type="button" className={`focus-setting-choice ${dailyGoal === hours * 3600 ? 'is-active' : ''}`} onClick={() => setDailyGoal(hours * 3600)}>{hours}h</button>)}
+          </div>
+          <label className="focus-panel-label block">Custom daily hours
+            <input type="number" min="0.25" max="24" step="0.25" value={dailyGoal / 3600} onChange={(event) => setDailyGoal(clamp(Number(event.target.value) * 3600, 15 * 60, 24 * 3600))} className="mt-2 h-10 w-full border border-white/15 px-3 text-sm" />
+          </label>
+          <p className="focus-panel-label">Weekly goal</p>
+          <div className="focus-setting-choices">
+            {WEEKLY_GOAL_PRESETS.map((hours) => <button key={hours} type="button" className={`focus-setting-choice ${weeklyGoal === hours * 3600 ? 'is-active' : ''}`} onClick={() => setWeeklyGoal(hours * 3600)}>{hours}h</button>)}
+          </div>
+          <label className="focus-panel-label block">Custom weekly hours
+            <input type="number" min="0.25" max="168" step="0.25" value={weeklyGoal / 3600} onChange={(event) => setWeeklyGoal(clamp(Number(event.target.value) * 3600, 15 * 60, 7 * 24 * 3600))} className="mt-2 h-10 w-full border border-white/15 px-3 text-sm" />
+          </label>
+          <button type="button" role="switch" aria-checked={preferences.goalsPaused} className="focus-setting-toggle" onClick={() => setPreference('goalsPaused', !preferences.goalsPaused)}>
+            <span><strong>Pause goals</strong><small>Rest without changing your targets or history</small></span>
+            <span className={`focus-setting-switch ${preferences.goalsPaused ? 'is-active' : ''}`} aria-hidden="true"><i /></span>
+          </button>
+        </section>
+        <section className="focus-settings-section">
+          <div className="focus-settings-heading">
+            <Timer aria-hidden="true" />
+            <div>
+              <p className="focus-panel-kicker">Timer behavior</p>
+              <h3>Pomodoro</h3>
+            </div>
+          </div>
+          <div className="focus-duration-grid grid grid-cols-2">
+            <DurationField cinematic label="Focus" value={pomodoroConfig.work} onChange={(value) => updatePomodoroConfig({ work: value })} min={1} max={180} />
+            <DurationField cinematic label="Short break" value={pomodoroConfig.shortBreak} onChange={(value) => updatePomodoroConfig({ shortBreak: value })} min={1} max={60} />
+          </div>
+          <p className="focus-panel-label">Quick presets</p>
+          <div className="focus-setting-choices">
+            {TIMER_PRESETS.map((preset) => <button key={preset.name} type="button" className="focus-setting-choice" onClick={() => applyTimerPreset(preset)}>{preset.name}</button>)}
+          </div>
+          <button type="button" role="switch" aria-checked={pomodoroLoop} className="focus-setting-toggle" onClick={togglePomodoroLoop}>
+            <span>
+              <strong>Auto loop</strong>
+              <small>Continue through focus and break cycles</small>
+            </span>
+            <span className={`focus-setting-switch ${pomodoroLoop ? 'is-active' : ''}`} aria-hidden="true"><i /></span>
+          </button>
+        </section>
+        <section className="focus-settings-section">
+          <div className="focus-settings-heading">
+            <Bell aria-hidden="true" />
+            <div><p className="focus-panel-kicker">Optional alerts</p><h3>Reminders</h3></div>
+          </div>
+          {[
+            ['Sound', 'Play a tone when focus or break ends', 'soundEnabled'],
+            ['Vibration', 'Use device vibration when supported', 'vibrationEnabled'],
+          ].map(([label, detail, key]) => (
+            <button key={key} type="button" role="switch" aria-checked={preferences[key]} className="focus-setting-toggle" onClick={() => setPreference(key, !preferences[key])}>
+              <span><strong>{label}</strong><small>{detail}</small></span>
+              <span className={`focus-setting-switch ${preferences[key] ? 'is-active' : ''}`} aria-hidden="true"><i /></span>
+            </button>
+          ))}
+          <button type="button" role="switch" aria-checked={preferences.timerNotificationsEnabled} className="focus-setting-toggle" onClick={toggleTimerNotifications}>
+            <span><strong>Timer notifications</strong><small>Notify when focus or break ends</small></span>
+            <span className={`focus-setting-switch ${preferences.timerNotificationsEnabled ? 'is-active' : ''}`} aria-hidden="true"><i /></span>
+          </button>
+          <button type="button" role="switch" aria-checked={preferences.dailyReminderEnabled} className="focus-setting-toggle" onClick={toggleDailyReminder}>
+            <span><strong>Daily reminder</strong><small>Runs only while this app is open</small></span>
+            <span className={`focus-setting-switch ${preferences.dailyReminderEnabled ? 'is-active' : ''}`} aria-hidden="true"><i /></span>
+          </button>
+          <label className="focus-panel-label block">Reminder time
+            <input type="time" value={preferences.dailyReminderTime} disabled={!preferences.dailyReminderEnabled} onChange={(event) => setPreference('dailyReminderTime', event.target.value)} className="mt-2 h-10 w-full border border-white/15 px-3 text-sm disabled:opacity-40" />
+          </label>
+        </section>
+        <section className="focus-settings-section">
+          <div className="focus-settings-heading">
+            <Database aria-hidden="true" />
+            <div>
+              <p className="focus-panel-kicker">Your data</p>
+              <h3>Privacy and control</h3>
+            </div>
+          </div>
+          <p className="text-xs leading-5 text-white/55">
+            Timer recovery, preferences, wallpaper, and Today’s Plan stay on this device.
+            Your account, sessions, goals, Pomodoro settings, and timer sync state are stored
+            in Firebase and cached by this browser for offline use. No analytics or advertising
+            trackers are installed.
+          </p>
+          <div className="focus-settings-actions">
+            <Button variant="outline" size="sm" onClick={handleExportJSON}><Download /> Download my data</Button>
+            <Button variant="outline" size="sm" onClick={handleExportCSV}><Download /> Export CSV</Button>
+            <Button variant="outline" size="sm" onClick={() => importInputRef.current?.click()}><Upload /> Import data</Button>
+            <Button variant="outline" size="sm" onClick={handleExportPDF}><FileText /> PDF report</Button>
+          </div>
+          <input ref={importInputRef} type="file" accept="application/json,.json" onChange={handleImportFile} className="hidden" />
+          <p className={`focus-sync-status ${localSaveStatus === 'error' ? 'is-error' : ''}`}>
+            <Cloud />
+            {localSaveStatus === 'error'
+              ? 'Local save unavailable'
+              : syncStatus === 'saving'
+                ? 'Saved locally · Syncing to cloud'
+                : syncStatus === 'error' || syncStatus === 'local'
+                  ? 'Saved locally · Cloud pending'
+                  : 'Saved locally · Synced to cloud'}
+          </p>
+        </section>
+        <section className="focus-settings-section">
+          <div className="focus-settings-heading">
+            <UserRound aria-hidden="true" />
+            <div className="min-w-0">
+              <p className="focus-panel-kicker">Account</p>
+              <h3 className="break-all">{user?.email || 'Study account'}</h3>
+            </div>
+          </div>
+          <div className="focus-settings-actions focus-account-actions">
+            <ModeToggle className="focus-settings-icon-action" />
+            <Button variant="outline" size="sm" onClick={handleLogout}><LogOut /> Log out</Button>
+            <Button variant="destructive" size="sm" onClick={handleDeleteAccount} disabled={!isOnline} title={isOnline ? undefined : 'Reconnect to delete cloud data'}><TrashIcon /> Delete my account and data</Button>
+          </div>
+          {!isOnline && <p className="text-xs text-white/55">Account deletion requires a connection so Firebase can confirm removal.</p>}
+        </section>
+      </div>
+    ),
+  };
 
   // Do not expose one account's in-memory state while another account's
   // Firestore document is still loading.
@@ -1919,128 +2761,103 @@ function App() {
     );
   }
 
-  // Fullscreen focus view
+  // The immersive room is the complete application surface. Analytics,
+  // sessions, and settings open as overlays without leaving this scene.
   if (isFullscreen) {
     return (
-      <div className="relative flex min-h-screen flex-col items-center justify-center overflow-hidden bg-background">
-        <div className="pointer-events-none absolute inset-0 -z-10">
-          <div
-            className="absolute left-1/2 top-1/2 size-[40rem] -translate-x-1/2 -translate-y-1/2 rounded-full blur-[140px]"
-            style={{ backgroundColor: 'rgba(63, 217, 239, 0.14)' }}
-          />
-        </div>
-
-        {isPomodoroMode && (
-          <div
-            className={`mb-6 inline-flex items-center gap-2 rounded-full px-4 py-1.5 text-sm font-medium ${
-              isBreak
-                ? 'bg-chart-3/15 text-chart-3'
-                : 'bg-primary/15 text-primary'
-            }`}
-          >
-            {isBreak ? <Coffee className="size-4" /> : <Target className="size-4" />}
-            {isBreak ? (isLongBreak ? 'Long Break' : 'Short Break') : 'Focus Time'}
-          </div>
-        )}
-
-        <output
-          className="sr-only"
-          role="timer"
-          aria-label={`${isPomodoroMode ? (isBreak ? 'Pomodoro break' : 'Pomodoro focus') : 'Stopwatch'} ${isRunning ? 'running' : 'paused'}, ${formatDeviceTime(isPomodoroMode ? pomodoroTime : time)}`}
-        >
-          {formatDeviceTime(isPomodoroMode ? pomodoroTime : time)}
-        </output>
-        <motion.div
-          animate={{ scale: isRunning ? [1, 1.01, 1] : 1 }}
-          transition={{ duration: 2, repeat: Infinity }}
-          className="sw-fs-panel"
-        >
-          <div className="sw-fs-display">
-            <div className="sw-mega-glow">
-              <SevenSegmentDisplay
-                value={formatDeviceTime(isPomodoroMode ? pomodoroTime : time)}
-                colonOn={
-                  isRunning
-                    ? Math.floor(isPomodoroMode ? pomodoroTime : time) % 2 === 0
-                    : true
-                }
-                on={STOPWATCH_CYAN}
-                glowColor={STOPWATCH_CYAN}
-              />
-            </div>
-            <div className="sw-fs-reflect" aria-hidden="true">
-              <SevenSegmentDisplay
-                value={formatDeviceTime(isPomodoroMode ? pomodoroTime : time)}
-                colonOn={
-                  isRunning
-                    ? Math.floor(isPomodoroMode ? pomodoroTime : time) % 2 === 0
-                    : true
-                }
-                on={STOPWATCH_CYAN}
-                off="transparent"
-                glow={false}
-              />
-            </div>
-          </div>
-        </motion.div>
-
-        <div className="mt-10 flex flex-wrap items-center justify-center gap-3">
-          {!isRunning ? (
-            <Button size="lg" onClick={handleStart}>
-              <Play className="fill-current" /> Start
-            </Button>
-          ) : (
-            <Button size="lg" variant="secondary" onClick={handlePause}>
-              <Pause className="fill-current" /> Pause
-            </Button>
-          )}
-          <Button size="lg" variant="outline" onClick={() => setIsFullscreen(false)}>
-            <Minimize2 /> Exit
-          </Button>
-        </div>
-      </div>
+      <>
+        <OnboardingDialog eligible={showOnboarding} userId={user.uid} />
+        <AtmosphericFocusDashboard
+          userId={user.uid}
+          email={user.email || 'Account'}
+          wallpaper={selectedWallpaper}
+          mode={focusViewMode}
+          timerSeconds={focusViewMode === 'unlimited' ? time : pomodoroTime}
+          isRunning={isRunning}
+          sessionName={sessionName}
+          sessionSubject={sessionSubject}
+          completedBySubject={todaySubjectTotals}
+          syncStatus={syncStatus}
+          localSaveStatus={localSaveStatus}
+          todayLabel={formatDuration(todayTime)}
+          weekLabel={formatDuration(weekTime)}
+          dailyGoalHours={dailyGoal / 3600}
+          weeklyGoalHours={weeklyGoal / 3600}
+          dailyGoalProgress={goalProgress}
+          weeklyGoalProgress={weekProgress}
+          goalsPaused={preferences.goalsPaused}
+          streak={streak}
+          activePanel={activeFocusPanel}
+          panelContent={focusPanelContent[activeFocusPanel] || null}
+          onPanelChange={setActiveFocusPanel}
+          onModeChange={handleFocusViewModeChange}
+          onNameChange={setSessionName}
+          onSubjectChange={handleSubjectChange}
+          onToggleTimer={isRunning ? handlePause : handleStart}
+          onReset={handleReset}
+          onSaveSession={handleSaveSession}
+          onOpenWorkspace={() => setActiveFocusPanel('settings')}
+          onLogout={handleLogout}
+          isSaving={isSavingSession || sessionMutationPending}
+        />
+      </>
     );
   }
 
   return (
-    <div className="relative min-h-screen overflow-x-hidden text-foreground">
+    <div className="focus-workspace relative min-h-screen overflow-x-hidden text-foreground">
+      <img
+        src={selectedWallpaper.src}
+        alt=""
+        className="pointer-events-none fixed inset-0 h-full w-full object-cover"
+      />
+      <div className="pointer-events-none fixed inset-0 bg-black/65" />
+      <div className="focus-vignette pointer-events-none fixed inset-0" />
       <OnboardingDialog eligible={showOnboarding} userId={user.uid} />
-      <div className="pointer-events-none absolute inset-0 -z-10 overflow-hidden">
-        <div className="absolute -top-48 left-1/2 size-[44rem] -translate-x-1/2 rounded-full bg-amber-200/15 blur-[140px]" />
-        <div className="absolute bottom-0 right-0 size-[32rem] rounded-full bg-rose-200/10 blur-[150px]" />
-      </div>
 
       <motion.main
-        className="mx-auto max-w-4xl px-4 py-8 sm:px-6"
+        className="relative z-10 mx-auto max-w-[96rem] px-4 py-6 sm:px-6 sm:py-8 lg:px-8"
         initial={{ opacity: 0 }}
         animate={{ opacity: 1 }}
         transition={{ duration: 0.35, ease: 'easeOut' }}
       >
         {/* Header */}
         <motion.header
-          className="relative z-40 mb-8 flex items-center justify-between gap-3"
+          className="relative z-40 mb-6 flex items-center justify-between gap-3 border-b border-border/70 pb-5"
           initial={{ opacity: 0, y: -14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ type: 'spring', stiffness: 180, damping: 22 }}
         >
           <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
-            <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-primary/10 ring-1 ring-primary/20 sm:size-11">
-              <StopwatchLogo className="size-6 sm:size-7" />
+            <div className="flex size-10 shrink-0 items-center justify-center border border-white/15 bg-black/30 text-white shadow-sm backdrop-blur-md sm:size-11">
+              <Settings2 className="size-5 sm:size-6" />
             </div>
             <div className="min-w-0">
-              <h1 className="font-brand truncate text-xl font-bold leading-tight tracking-tight text-foreground sm:text-3xl">
-                Study Stopwatch
+              <h1 className="text-xl font-bold leading-tight text-foreground sm:text-3xl">
+                <span className="sm:hidden">Dashboard</span>
+                <span className="hidden sm:inline">Focus dashboard</span>
               </h1>
-              <p className="font-brand truncate text-[11px] font-bold leading-snug text-muted-foreground sm:text-base">
-                Stay focused. Track every minute.
+              <p className="hidden truncate text-[11px] font-medium leading-snug text-muted-foreground min-[360px]:block sm:text-sm">
+                Timer, goals, insights and study history
               </p>
             </div>
           </div>
 
           <div className="ml-auto flex shrink-0 items-center gap-2">
+            <Button
+              variant="outline"
+              size="icon"
+              type="button"
+              onClick={() => setIsFullscreen(true)}
+              title="Open distraction-free focus room"
+              aria-label="Open focus room"
+            >
+              <Maximize2 className="size-5" />
+            </Button>
+
             {streak > 0 && (
               <div
-                className="flex items-center gap-1.5 rounded-full border bg-card px-3 py-1.5 text-sm font-semibold"
+                className="flex items-center gap-1.5 rounded-lg border bg-card px-3 py-2 text-sm font-semibold shadow-xs"
                 title={`${streak} day study streak`}
                 aria-label={`${streak} day study streak`}
               >
@@ -2083,9 +2900,9 @@ function App() {
                   exit={{ opacity: 0, y: -8, scale: 0.97 }}
                   transition={{ type: 'spring', stiffness: 360, damping: 28 }}
                   style={{ transformOrigin: 'top right' }}
-                  className="absolute right-0 top-[calc(100%+0.75rem)] z-50 w-[min(19rem,calc(100vw-2rem))] rounded-2xl border border-border/70 bg-card/95 p-3 shadow-2xl backdrop-blur-xl"
+                  className="absolute right-0 top-[calc(100%+0.75rem)] z-50 w-[min(19rem,calc(100vw-2rem))] rounded-lg border border-border bg-popover p-3 shadow-xl"
                 >
-                  <div className="flex min-w-0 items-center gap-3 rounded-xl bg-muted/60 p-3">
+                  <div className="flex min-w-0 items-center gap-3 rounded-lg bg-muted/60 p-3">
                     <div className="flex size-10 shrink-0 items-center justify-center rounded-full border bg-background text-sm font-bold uppercase">
                       {user.email?.[0] ?? 'U'}
                     </div>
@@ -2097,7 +2914,7 @@ function App() {
                     </div>
                   </div>
 
-                  <div className="mt-2 flex items-center justify-between rounded-xl border bg-background/50 p-3">
+                  <div className="mt-2 flex items-center justify-between rounded-lg border bg-background/50 p-3">
                     <div>
                       <p className="text-sm font-semibold">Cloud synchronization</p>
                       <p className="text-xs text-muted-foreground">Your saved study data</p>
@@ -2106,18 +2923,20 @@ function App() {
                       role="status"
                       aria-live="polite"
                       className={`text-sm font-bold ${
-                        syncStatus === 'error' ? 'text-destructive' : 'text-foreground'
+                        localSaveStatus === 'error' ? 'text-destructive' : 'text-foreground'
                       }`}
                     >
-                      {syncStatus === 'saving'
-                        ? 'Saving…'
-                        : syncStatus === 'error'
-                          ? 'Sync failed'
-                          : 'Saved'}
+                      {localSaveStatus === 'error'
+                        ? 'Local save unavailable'
+                        : syncStatus === 'saving'
+                          ? 'Local saved · Syncing'
+                          : syncStatus === 'error' || syncStatus === 'local'
+                            ? 'Local saved · Cloud pending'
+                            : 'Local and cloud saved'}
                     </p>
                   </div>
 
-                  <div className="mt-2 flex items-center justify-between rounded-xl border bg-background/50 p-2 pl-3">
+                  <div className="mt-2 flex items-center justify-between rounded-lg border bg-background/50 p-2 pl-3">
                     <div>
                       <p className="text-sm font-semibold">Appearance</p>
                       <p className="text-xs text-muted-foreground">Switch light or dark mode</p>
@@ -2128,10 +2947,7 @@ function App() {
                   <Button
                     variant="outline"
                     className="mt-3 w-full"
-                    onClick={() => {
-                      setMobileMenuOpen(false);
-                      logout();
-                    }}
+                    onClick={handleLogout}
                   >
                     <LogOut className="size-4" />
                     Log out
@@ -2143,8 +2959,9 @@ function App() {
           </div>
         </motion.header>
 
+        <div className="mb-6 grid gap-4 lg:grid-cols-[minmax(0,1.65fr)_minmax(18rem,0.75fr)] lg:items-stretch xl:grid-cols-[minmax(0,2.2fr)_minmax(20rem,0.8fr)]">
         {/* Stats */}
-        <Reveal className="relative z-20 mb-6">
+        <Reveal className="relative z-20 order-2 h-full" delay={0.08}>
           <PeriodStat
             items={[
               {
@@ -2185,16 +3002,16 @@ function App() {
         </Reveal>
 
         {/* Main timer */}
-        <Reveal className="relative z-10 mb-6" delay={0.05}>
-          <Card className="overflow-hidden">
-          <CardContent className="flex flex-col items-center gap-6 py-4">
+        <Reveal className="relative z-10 order-1" delay={0.03}>
+          <Card className="h-full overflow-hidden border-foreground/10">
+          <CardContent className="flex h-full flex-col items-center gap-5 py-2 sm:py-3 lg:px-8 xl:px-10">
             {/* Mode segmented control */}
-            <div className="inline-flex rounded-full bg-muted p-1" role="group" aria-label="Timer mode">
+            <div className="inline-flex rounded-lg border border-border/70 bg-muted/70 p-1" role="group" aria-label="Timer mode">
               <button
                 type="button"
                 aria-pressed={!isPomodoroMode}
                 onClick={() => isPomodoroMode && togglePomodoroMode()}
-                className={`relative isolate flex min-h-11 items-center rounded-full px-4 py-1.5 text-sm font-medium transition-colors duration-200 ${
+                className={`relative isolate flex min-h-10 items-center rounded-md px-4 py-1.5 text-sm font-semibold transition-colors duration-200 ${
                   !isPomodoroMode
                     ? 'text-white'
                     : 'text-muted-foreground hover:text-foreground'
@@ -2203,7 +3020,7 @@ function App() {
                 {!isPomodoroMode && (
                   <motion.span
                     layoutId="timer-mode-indicator"
-                    className="glossy-segment-indicator absolute inset-0 -z-10 rounded-full"
+                    className="glossy-segment-indicator absolute inset-0 -z-10 rounded-md"
                     transition={{ type: 'spring', stiffness: 420, damping: 32 }}
                   />
                 )}
@@ -2215,7 +3032,7 @@ function App() {
                 type="button"
                 aria-pressed={isPomodoroMode}
                 onClick={() => !isPomodoroMode && togglePomodoroMode()}
-                className={`relative isolate flex min-h-11 items-center rounded-full px-4 py-1.5 text-sm font-medium transition-colors duration-200 ${
+                className={`relative isolate flex min-h-10 items-center rounded-md px-4 py-1.5 text-sm font-semibold transition-colors duration-200 ${
                   isPomodoroMode
                     ? 'text-white'
                     : 'text-muted-foreground hover:text-foreground'
@@ -2224,7 +3041,7 @@ function App() {
                 {isPomodoroMode && (
                   <motion.span
                     layoutId="timer-mode-indicator"
-                    className="glossy-segment-indicator absolute inset-0 -z-10 rounded-full"
+                    className="glossy-segment-indicator absolute inset-0 -z-10 rounded-md"
                     transition={{ type: 'spring', stiffness: 420, damping: 32 }}
                   />
                 )}
@@ -2248,39 +3065,49 @@ function App() {
                   }`}
                 >
                   {isBreak ? <Coffee className="size-3.5" /> : <Target className="size-3.5" />}
-                  {isBreak ? (isLongBreak ? 'Long Break' : 'Short Break') : 'Focus Time'}
-                  {!isBreak && (
-                    <span className="opacity-70">
-                      · {(pomodoroCount % pomodoroConfig.longBreakEvery) + 1}/
-                      {pomodoroConfig.longBreakEvery}
-                    </span>
-                  )}
+                  {isBreak ? 'Short Break' : 'Focus Time'}
                 </motion.div>
               )}
             </AnimatePresence>
 
-            {/* The chrome stopwatch is used for both Stopwatch and Pomodoro. */}
+            {/* Primary timer readout */}
             <motion.div
               key={isPomodoroMode ? 'pomo' : 'stop'}
               initial={{ opacity: 0.6, scale: 0.98 }}
               animate={{ opacity: 1, scale: 1 }}
-              className="flex flex-col items-center gap-3"
+              className="flex w-full flex-col items-center gap-4"
             >
-              <StopwatchDevice
-                time={isPomodoroMode ? pomodoroTime : time}
-                running={isRunning}
-                onToggle={isRunning ? handlePause : handleStart}
-                onReset={handleReset}
-                className="w-60 sm:w-64"
-              />
-              <div className="flex w-full max-w-xs items-start justify-center gap-8">
+              <div className="dashboard-timer-stage w-full">
+                <div className="relative z-10 text-center">
+                  <p className="mb-3 font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-white/45">
+                    {isPomodoroMode
+                      ? isBreak
+                        ? 'Short break'
+                        : 'Focus session'
+                      : 'Open study session'}
+                  </p>
+                  <output
+                    className="dashboard-timer-readout block font-light tabular-nums text-white"
+                    aria-label="Current timer"
+                  >
+                    {formatTime(isPomodoroMode ? pomodoroTime : time)}
+                  </output>
+                  <p className="mt-3 text-xs font-medium text-white/45">
+                    {isRunning ? 'Session in progress' : 'Ready when you are'}
+                  </p>
+                </div>
+              </div>
+              <div className="grid w-full max-w-2xl grid-cols-1 gap-3 sm:grid-cols-2">
                 {/* Daily progress */}
-                <div className="flex flex-col items-center gap-1">
-                  <span className="text-xs text-muted-foreground">
-                    Today · {formatDuration(todayTime)} / {dailyGoal / 3600}h
+                <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/30 p-3">
+                  <span className="flex justify-between gap-3 text-xs font-medium text-muted-foreground">
+                    <span>Today</span>
+                    <span className="font-mono tabular-nums">
+                      {formatDuration(todayTime)} / {dailyGoal / 3600}h
+                    </span>
                   </span>
                   <div
-                    className="h-1.5 w-24 overflow-hidden rounded-full bg-muted"
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
                     role="progressbar"
                     aria-label="Daily study goal"
                     aria-valuemin={0}
@@ -2298,17 +3125,20 @@ function App() {
                       goalReached ? 'text-success' : 'text-primary'
                     }`}
                   >
-                    {goalReached ? '🎉 Reached!' : `${Math.round(goalProgress * 100)}%`}
+                    {goalReached ? 'Goal reached' : `${Math.round(goalProgress * 100)}% complete`}
                   </span>
                 </div>
 
                 {/* Weekly progress */}
-                <div className="flex flex-col items-center gap-1">
-                  <span className="text-xs text-muted-foreground">
-                    Week · {formatDuration(weekTime)} / {weeklyGoal / 3600}h
+                <div className="flex flex-col gap-2 rounded-lg border border-border/70 bg-muted/30 p-3">
+                  <span className="flex justify-between gap-3 text-xs font-medium text-muted-foreground">
+                    <span>This week</span>
+                    <span className="font-mono tabular-nums">
+                      {formatDuration(weekTime)} / {weeklyGoal / 3600}h
+                    </span>
                   </span>
                   <div
-                    className="h-1.5 w-24 overflow-hidden rounded-full bg-muted"
+                    className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
                     role="progressbar"
                     aria-label="Weekly study goal"
                     aria-valuemin={0}
@@ -2326,12 +3156,13 @@ function App() {
                       weekGoalReached ? 'text-success' : 'text-primary'
                     }`}
                   >
-                    {weekGoalReached ? '🎉 Reached!' : `${Math.round(weekProgress * 100)}%`}
+                    {weekGoalReached ? 'Goal reached' : `${Math.round(weekProgress * 100)}% complete`}
                   </span>
                 </div>
               </div>
             </motion.div>
 
+            <div className="flex flex-wrap items-start justify-center gap-2">
             {/* Daily goal editor */}
             <div className="flex flex-col items-center gap-2">
               <Button
@@ -2397,6 +3228,7 @@ function App() {
                 )}
               </AnimatePresence>
             </div>
+            </div>
 
             {/* Pomodoro settings */}
             {isPomodoroMode && (
@@ -2432,21 +3264,6 @@ function App() {
                           min={1}
                           max={60}
                         />
-                        <DurationField
-                          label="Long break"
-                          value={pomodoroConfig.longBreak}
-                          onChange={(v) => updatePomodoroConfig({ longBreak: v })}
-                          min={1}
-                          max={120}
-                        />
-                        <DurationField
-                          label="Long break every"
-                          value={pomodoroConfig.longBreakEvery}
-                          onChange={(v) => updatePomodoroConfig({ longBreakEvery: v })}
-                          min={2}
-                          max={12}
-                          unit="×"
-                        />
                       </div>
 
                       <div className="flex items-center gap-3">
@@ -2466,43 +3283,30 @@ function App() {
             )}
 
             {/* Controls */}
-            <div className="grid w-full grid-cols-2 gap-3 sm:grid-cols-4">
+            <div className="flex w-full items-center gap-2">
               {!isRunning ? (
-                <Button size="lg" onClick={handleStart} className="w-full" title="Start (Space)">
+                <Button size="lg" onClick={handleStart} className="flex-1" title="Start (Space)">
                   <Play className="fill-current" /> Start
                 </Button>
               ) : (
-                <Button size="lg" variant="secondary" onClick={handlePause} className="w-full" title="Pause (Space)">
+                <Button size="lg" variant="secondary" onClick={handlePause} className="flex-1" title="Pause (Space)">
                   <Pause className="fill-current" /> Pause
                 </Button>
               )}
 
-              <Button size="lg" variant="outline" onClick={handleReset} className="w-full" title="Reset (Shift+R)">
-                <RotateCcw /> Reset
+              <Button size="icon" variant="outline" onClick={handleReset} title="Reset (Shift+R)" aria-label="Reset timer">
+                <RotateCcw />
               </Button>
 
               <Button
-                size="lg"
+                size="default"
                 variant="outline"
                 onClick={() => setShowNameInput(!showNameInput)}
-                className="w-full"
               >
                 <Save /> Save
               </Button>
 
-              <Button
-                size="lg"
-                variant="outline"
-                onClick={() => setIsFullscreen(true)}
-                className="w-full"
-                title="Focus mode (F)"
-              >
-                <Maximize2 /> Focus
-              </Button>
             </div>
-            <p className="-mt-3 text-center text-xs text-muted-foreground">
-              Shortcuts: Space start/pause · Shift+R reset · F focus mode · Esc exit
-            </p>
 
             {/* Session name + subject input */}
             <AnimatePresence>
@@ -2559,7 +3363,7 @@ function App() {
                           key={s}
                           type="button"
                           onClick={() => setSessionSubject(s)}
-                          className="glossy-button glossy-button--ghost min-h-9 rounded-full px-3 py-1 text-xs font-bold transition-all duration-200 ease-out hover:-translate-y-0.5 active:translate-y-px"
+                          className="min-h-8 rounded-full border border-border bg-background px-3 py-1 text-xs font-semibold text-muted-foreground transition-colors hover:border-primary/30 hover:bg-primary/5 hover:text-primary"
                         >
                           {s}
                         </button>
@@ -2572,6 +3376,7 @@ function App() {
           </CardContent>
           </Card>
         </Reveal>
+        </div>
 
         {/* Insights */}
         <Reveal className="mb-6 grid grid-cols-1 gap-4 lg:grid-cols-2" delay={0.08}>
@@ -2701,14 +3506,14 @@ function App() {
                     <AnimatePresence initial={false}>
                       {visibleSessions.map((session) => (
                     <motion.div
-                      key={session.id}
+                      key={session.__storageId || sessionIdKey(session.id)}
                       layout
                       initial={{ opacity: 0, x: -12 }}
                       animate={{ opacity: 1, x: 0 }}
                       exit={{ opacity: 0, x: 12 }}
-                      className="group flex flex-wrap items-center gap-2 rounded-lg border bg-card/50 p-3 transition-colors hover:bg-accent sm:gap-3"
+                      className="group flex flex-wrap items-center gap-2 border-b border-border/60 px-1 py-3 transition-colors last:border-b-0 hover:bg-muted/35 sm:gap-3 sm:px-2"
                     >
-                      <div className="flex size-9 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
+                      <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-primary/10 text-primary">
                         <Check className="size-4" />
                       </div>
 
@@ -2735,7 +3540,7 @@ function App() {
                                 if (e.key === 'Enter') saveEditSession();
                                 if (e.key === 'Escape') cancelEditSession();
                               }}
-                              className="h-8 sm:max-w-[160px]"
+                              className="h-8 sm:max-w-40"
                             />
                           </div>
                           <div className="flex shrink-0 items-center gap-1">
@@ -2848,7 +3653,7 @@ function App() {
 
             <div className="flex flex-wrap gap-2">
               <Button variant="outline" size="sm" onClick={handleExportJSON}>
-                <Download className="size-4" /> Export data (JSON)
+                <Download className="size-4" /> Download my data
               </Button>
               <Button
                 variant="outline"
@@ -2874,12 +3679,14 @@ function App() {
                 variant="destructive"
                 size="sm"
                 onClick={handleDeleteAccount}
+                disabled={!isOnline}
                 className="gap-2"
               >
-                <TrashIcon className="size-4" /> Delete account
+                <TrashIcon className="size-4" /> Delete my account and data
               </Button>
               <p className="mt-2 text-xs text-muted-foreground">
-                Permanently removes your account and all study data. This can't be undone.
+                Permanently removes your Firebase account, cloud study data, and this device’s
+                local timer, plan, and preferences. A connection is required. This can't be undone.
               </p>
             </div>
           </CardContent>
@@ -2915,9 +3722,9 @@ function Reveal({ children, className = '', delay = 0 }) {
   );
 }
 
-function DurationField({ label, value, onChange, min = 1, max = 999, unit = 'min' }) {
+function DurationField({ label, value, onChange, min = 1, max = 999, unit = 'min', cinematic = false }) {
   return (
-    <label className="flex flex-col items-center gap-1">
+    <label className={cinematic ? 'focus-duration-field' : 'flex flex-col items-center gap-1'}>
       <span className="text-xs text-muted-foreground">{label}</span>
       <Input
         type="number"
@@ -2929,7 +3736,7 @@ function DurationField({ label, value, onChange, min = 1, max = 999, unit = 'min
           const n = parseInt(e.target.value, 10);
           if (!Number.isNaN(n)) onChange(n);
         }}
-        className="h-9 w-20 text-center"
+        className={cinematic ? 'focus-duration-input' : 'h-9 w-20 text-center'}
       />
       <span className="text-[10px] text-muted-foreground">{unit}</span>
     </label>
@@ -2937,145 +3744,43 @@ function DurationField({ label, value, onChange, min = 1, max = 999, unit = 'min
 }
 
 function PeriodStat({ items }) {
-  const [key, setKey] = useState(items[0].key);
-  const [open, setOpen] = useState(false);
-  const ref = useRef(null);
-  const current = items.find((i) => i.key === key) ?? items[0];
-
-  useEffect(() => {
-    if (!open) return;
-    const onClick = (e) => {
-      if (ref.current && !ref.current.contains(e.target)) setOpen(false);
-    };
-    const onKey = (e) => {
-      if (e.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', onClick);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onClick);
-      document.removeEventListener('keydown', onKey);
-    };
-  }, [open]);
-
   return (
-    <motion.div
-      whileHover={{ y: -2 }}
-      animate={{ scale: open ? 1.005 : 1 }}
-      transition={{ type: 'spring', stiffness: 320, damping: 28 }}
-      className={open ? 'relative z-50' : 'relative z-0'}
-    >
-      <Card className="overflow-visible py-0">
-        <CardContent className="flex items-center justify-between gap-4 py-5">
-          <div className="flex min-w-0 items-center gap-3">
-            <div
-              className={`flex size-11 shrink-0 items-center justify-center rounded-lg bg-muted ${current.accent}`}
-            >
-              {current.icon}
-            </div>
-            <div className="min-w-0" ref={ref}>
-              <div className="relative">
-                <button
-                  type="button"
-                  onClick={() => setOpen((o) => !o)}
-                  className="glossy-button glossy-button--ghost -ml-1 flex min-h-11 items-center gap-1 rounded-full px-3 py-1 text-sm font-bold transition-all duration-200 ease-out"
-                  aria-haspopup="listbox"
-                  aria-expanded={open}
-                >
-                  {current.label}
-                  <ChevronDown
-                    className={`size-3.5 transition-transform duration-200 ${open ? 'rotate-180' : ''}`}
-                  />
-                </button>
-
-                <AnimatePresence initial={false}>
-                  {open && (
-                    <motion.ul
-                      initial={{ opacity: 0, y: -8, scale: 0.96 }}
-                      animate={{ opacity: 1, y: 0, scale: 1 }}
-                      exit={{ opacity: 0, y: -6, scale: 0.97 }}
-                      transition={{ type: 'spring', stiffness: 420, damping: 30 }}
-                      style={{ transformOrigin: 'top left' }}
-                      role="listbox"
-                      className="absolute left-0 top-full z-[60] mt-2 w-48 overflow-hidden rounded-xl border bg-popover p-1 shadow-xl"
-                    >
-                      {items.map((item, index) => (
-                        <motion.li
-                          key={item.key}
-                          initial={{ opacity: 0, x: -6 }}
-                          animate={{ opacity: 1, x: 0 }}
-                          transition={{ delay: index * 0.025, duration: 0.16 }}
-                        >
-                          <button
-                            type="button"
-                            role="option"
-                            aria-selected={item.key === key}
-                            onClick={() => {
-                              setKey(item.key);
-                              setOpen(false);
-                            }}
-                            className={`relative isolate flex min-h-11 w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-sm transition-colors duration-200 ${
-                              item.key === key
-                                ? 'text-white'
-                                : 'text-muted-foreground hover:bg-accent hover:text-foreground'
-                            }`}
-                          >
-                            {item.key === key && (
-                              <motion.span
-                                layoutId="period-option-indicator"
-                                className="glossy-menu-indicator absolute inset-0 -z-10 rounded-lg"
-                                transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                              />
-                            )}
-                            <span className="flex size-6 shrink-0 items-center justify-center">
-                              {item.icon}
-                            </span>
-                            <span className="flex-1 text-left font-medium">{item.label}</span>
-                            {item.key === key && (
-                              <motion.span initial={{ scale: 0 }} animate={{ scale: 1 }}>
-                                <Check className="size-4 text-white" />
-                              </motion.span>
-                            )}
-                          </button>
-                        </motion.li>
-                      ))}
-                    </motion.ul>
-                  )}
-                </AnimatePresence>
-              </div>
-
-              <AnimatePresence mode="wait" initial={false}>
-                <motion.p
-                  key={current.key}
-                  initial={{ opacity: 0, y: 6, filter: 'blur(3px)' }}
-                  animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
-                  exit={{ opacity: 0, y: -6, filter: 'blur(3px)' }}
-                  transition={{ duration: 0.18, ease: 'easeOut' }}
-                  className="mt-4 truncate font-mono text-2xl font-bold tabular-nums"
-                >
-                  {current.value}
-                </motion.p>
-              </AnimatePresence>
-            </div>
+    <Card className="h-full">
+      <CardContent className="flex h-full flex-col gap-1">
+        <div className="mb-2 flex items-center justify-between">
+          <div>
+            <p className="text-xs font-semibold uppercase text-muted-foreground">Overview</p>
+            <h2 className="text-lg font-semibold">Study time</h2>
           </div>
-          {current.onReset && (
-            <Button
-              variant={current.isDestructive ? 'destructive' : 'ghost'}
-              size="icon"
-              onClick={current.onReset}
-              className={`shrink-0 rounded-lg transition-colors ${
-                current.isDestructive
-                  ? 'border border-destructive/30 bg-destructive/10 text-destructive hover:bg-destructive/20 hover:text-destructive'
-                  : 'text-muted-foreground hover:text-foreground'
-              }`}
-              title={`Reset ${current.label}`}
-            >
-              <RotateCcw className="size-4" />
-            </Button>
-          )}
-        </CardContent>
-      </Card>
-    </motion.div>
+          <span className="size-2 rounded-full bg-success" title="Statistics are up to date" />
+        </div>
+        <div className="flex flex-1 flex-col">
+        {items.map((item) => (
+          <div key={item.key} className="group flex flex-1 items-center gap-3 border-t border-border/60 py-3 first:border-t-0">
+            <div className={`flex size-9 shrink-0 items-center justify-center rounded-md bg-muted ${item.accent}`}>
+              {item.icon}
+            </div>
+            <div className="min-w-0 flex-1">
+              <p className="text-xs font-medium text-muted-foreground">{item.label}</p>
+              <p className="truncate font-mono text-xl font-semibold tabular-nums">{item.value}</p>
+            </div>
+            {item.onReset && (
+              <Button
+                variant="ghost"
+                size="icon"
+                onClick={item.onReset}
+                className="size-8 opacity-60 hover:text-destructive group-hover:opacity-100"
+                title={`Reset ${item.label.toLowerCase()}`}
+                aria-label={`Reset ${item.label.toLowerCase()}`}
+              >
+                <RotateCcw className="size-3.5" />
+              </Button>
+            )}
+          </div>
+        ))}
+        </div>
+      </CardContent>
+    </Card>
   );
 }
 

@@ -77,7 +77,7 @@ export function StopwatchDevice({
   const litCount = secondsInMin === 0 && (running || time > 0) ? 60 : secondsInMin;
 
   return (
-    <div className={cn('relative select-none w-full max-w-[280px] aspect-[240/260]', className)}>
+    <div className={cn('relative aspect-240/260 w-full max-w-[280px] select-none', className)}>
       <output
         className="sr-only"
         role="timer"

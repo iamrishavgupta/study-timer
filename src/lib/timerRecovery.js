@@ -1,4 +1,4 @@
-const MAX_DRAFT_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+const TIMER_DRAFT_VERSION = 1;
 const keyFor = (uid) => `study-stopwatch:timer-draft:${uid}`;
 const finiteNonNegative = (value) =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0;
@@ -8,7 +8,7 @@ export function loadTimerDraft(uid) {
   try {
     const draft = JSON.parse(localStorage.getItem(keyFor(uid)) || 'null');
     if (!draft || !finiteNonNegative(draft.updatedAt)) return null;
-    if (Date.now() - draft.updatedAt > MAX_DRAFT_AGE_MS) return null;
+    if (draft.version !== undefined && draft.version !== TIMER_DRAFT_VERSION) return null;
     if (!finiteNonNegative(draft.time) || !finiteNonNegative(draft.pomodoroFocusElapsed)) {
       return null;
     }
@@ -19,24 +19,29 @@ export function loadTimerDraft(uid) {
 }
 
 export function saveTimerDraft(uid, state) {
-  if (!uid) return;
+  if (!uid) return false;
   try {
     const hasProgress = state.time > 0 || state.pomodoroFocusElapsed > 0;
     if (!hasProgress && !state.isRunning) {
       localStorage.removeItem(keyFor(uid));
-      return;
+      return true;
     }
-    localStorage.setItem(keyFor(uid), JSON.stringify({ ...state, updatedAt: Date.now() }));
+    localStorage.setItem(
+      keyFor(uid),
+      JSON.stringify({ ...state, version: TIMER_DRAFT_VERSION, updatedAt: Date.now() })
+    );
+    return true;
   } catch {
-    // Storage can be unavailable in private mode; Firestore remains the fallback.
+    return false;
   }
 }
 
 export function clearTimerDraft(uid) {
-  if (!uid) return;
+  if (!uid) return false;
   try {
     localStorage.removeItem(keyFor(uid));
+    return true;
   } catch {
-    // Best effort only.
+    return false;
   }
 }

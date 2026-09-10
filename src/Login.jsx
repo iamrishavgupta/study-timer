@@ -125,12 +125,6 @@ export default function Login() {
 
   return (
     <div className="relative min-h-screen w-full overflow-hidden bg-background">
-      {/* Ambient warm cream gradient backdrop */}
-      <div className="pointer-events-none absolute inset-0 -z-10">
-        <div className="absolute -top-40 left-1/2 size-[38rem] -translate-x-1/2 rounded-full bg-amber-200/35 blur-[130px]" />
-        <div className="absolute bottom-0 right-0 size-[28rem] rounded-full bg-rose-200/25 blur-[120px]" />
-      </div>
-
       <div className="absolute right-4 top-4 z-10">
         <ModeToggle />
       </div>
@@ -142,9 +136,9 @@ export default function Login() {
           transition={{ type: "spring", stiffness: 200, damping: 22 }}
           className="w-full max-w-md"
         >
-          <Card className="border-border/60 shadow-2xl backdrop-blur-sm">
+          <Card className="border-foreground/10 shadow-xl">
             <CardHeader className="items-center text-center">
-              <div className="mx-auto mb-2 flex size-14 items-center justify-center rounded-2xl bg-primary/10 text-primary ring-1 ring-primary/20">
+              <div className="mx-auto mb-2 flex size-14 items-center justify-center rounded-lg bg-primary text-primary-foreground shadow-md">
                 <Timer className="size-7" />
               </div>
               <h1 className="text-2xl font-bold tracking-tight">Study Stopwatch</h1>

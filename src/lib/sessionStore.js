@@ -41,6 +41,7 @@ function fromSnapshot(snapshot) {
 const sessionsCollection = (db, uid) => collection(db, 'users', uid, 'sessions');
 const userDocument = (db, uid) => doc(db, 'users', uid);
 async function commitOperations(db, operations) {
+  const commits = [];
   for (let offset = 0; offset < operations.length; offset += BATCH_LIMIT) {
     const batch = writeBatch(db);
     operations.slice(offset, offset + BATCH_LIMIT).forEach((operation) => {
@@ -48,8 +49,9 @@ async function commitOperations(db, operations) {
       else if (operation.options) batch.set(operation.ref, operation.data, operation.options);
       else batch.set(operation.ref, operation.data);
     });
-    await batch.commit();
+    commits.push(batch.commit());
   }
+  await Promise.all(commits);
 }
 
 export async function getStoredSessions(db, uid) {
@@ -60,7 +62,11 @@ export async function getStoredSessions(db, uid) {
 export function subscribeToStoredSessions(db, uid, onSessions, onError) {
   return onSnapshot(
     sessionsCollection(db, uid),
-    (snapshot) => onSessions(snapshot.docs.map(fromSnapshot)),
+    { includeMetadataChanges: true },
+    (snapshot) => onSessions(snapshot.docs.map(fromSnapshot), {
+      fromCache: snapshot.metadata.fromCache,
+      hasPendingWrites: snapshot.metadata.hasPendingWrites,
+    }),
     onError
   );
 }
@@ -162,6 +168,71 @@ export async function applySessionTransform(db, uid, transform, extraFields = {}
   await commitOperations(db, operations);
   return prepared;
 }
+
+export function queueSessionTransform(
+  db,
+  uid,
+  currentSessions,
+  transform,
+  extraFields = {},
+  currentUserData = {}
+) {
+  const storedSessions = Array.isArray(currentSessions) ? currentSessions : [];
+  const transformed = transform(storedSessions, currentUserData);
+  if (!Array.isArray(transformed)) throw new Error('Session mutation returned invalid data.');
+
+  const prepared = transformed.map((session, index) => {
+    if (session.__storageId) return session;
+    const uniqueSuffix =
+      globalThis.crypto?.randomUUID?.() ?? `${Date.now()}_${Math.random()}_${index}`;
+    return {
+      ...session,
+      __storageId: storageIdForSession(session, `_new_${uniqueSuffix}`),
+    };
+  });
+  const beforeByStorageId = new Map(
+    storedSessions.map((session) => [session.__storageId, session])
+  );
+  const afterStorageIds = new Set(prepared.map((session) => session.__storageId));
+  const operations = [];
+
+  storedSessions.forEach((session) => {
+    if (session.__storageId && !afterStorageIds.has(session.__storageId)) {
+      operations.push({
+        type: 'delete',
+        ref: doc(sessionsCollection(db, uid), session.__storageId),
+      });
+    }
+  });
+
+  prepared.forEach((session) => {
+    const previous = beforeByStorageId.get(session.__storageId);
+    const stored = withoutInternalFields(session);
+    if (!previous || JSON.stringify(withoutInternalFields(previous)) !== JSON.stringify(stored)) {
+      operations.push({
+        type: 'set',
+        ref: doc(sessionsCollection(db, uid), session.__storageId),
+        data: stored,
+      });
+    }
+  });
+
+  const resolvedExtra =
+    typeof extraFields === 'function' ? extraFields(currentUserData) : extraFields;
+  if (resolvedExtra && Object.keys(resolvedExtra).length > 0) {
+    operations.push({
+      type: 'set',
+      ref: userDocument(db, uid),
+      data: resolvedExtra,
+      options: { merge: true },
+    });
+  }
+
+  return {
+    sessions: prepared,
+    completion: commitOperations(db, operations),
+  };
+}
 export async function updateStoredSessionFields(db, uid, storageId, fields) {
   if (typeof storageId !== 'string' || storageId.length === 0) {
     throw new Error('A valid stored session ID is required.');
@@ -256,4 +327,28 @@ export function sessionsForExport(
     return !normalized || !storedIds.has(idKey(normalized.id));
   });
   return [...stored, ...preservedLegacy];
+}
+
+const csvCell = (value) => `"${String(value ?? '').replaceAll('"', '""')}"`;
+
+export function sessionsToCsv(sessions) {
+  const header = [
+    'Name',
+    'Subject',
+    'Duration seconds',
+    'Started at',
+    'Ended at',
+    'Saved at',
+    'Timezone',
+  ];
+  const rows = (Array.isArray(sessions) ? sessions : []).map((session) => [
+    session?.name || 'Study Session',
+    session?.subject || '',
+    Number.isFinite(session?.duration) ? session.duration : 0,
+    session?.startedAt || '',
+    session?.endedAt || '',
+    session?.timestamp || '',
+    session?.timezone || '',
+  ]);
+  return `\uFEFF${[header, ...rows].map((row) => row.map(csvCell).join(',')).join('\r\n')}`;
 }

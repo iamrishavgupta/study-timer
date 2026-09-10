@@ -50,7 +50,7 @@ function dateFromKey(key) {
   return new Date(year, month - 1, day);
 }
 
-export const CalendarHeatmap = React.memo(function CalendarHeatmap({ sessions }) {
+export const CalendarHeatmap = React.memo(function CalendarHeatmap({ sessions, onSelectDate }) {
   const now = new Date();
   const currentYear = now.getFullYear();
   const todayKey = dateKey(now);
@@ -249,7 +249,10 @@ export const CalendarHeatmap = React.memo(function CalendarHeatmap({ sessions })
                         aria-current={key === todayKey ? 'date' : undefined}
                         data-activity-date={key}
                         tabIndex={selectedKey === key ? 0 : -1}
-                        onClick={() => setSelectedKey(key)}
+                        onClick={() => {
+                          setSelectedKey(key);
+                          onSelectDate?.(key);
+                        }}
                         onKeyDown={(event) => handleCellKeyDown(event, date)}
                         className="flex size-6 cursor-pointer touch-manipulation items-center justify-center rounded-md border-0 bg-transparent p-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
                       >

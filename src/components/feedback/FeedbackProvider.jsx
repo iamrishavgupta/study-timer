@@ -118,7 +118,7 @@ function Toast({ toast, onDismiss }) {
                 <button
                   key={`${action.label}-${index}`}
                   type="button"
-                  className="glossy-button glossy-button--outline min-h-9 rounded-full px-3 py-1 text-xs font-bold outline-none transition-all focus-visible:ring-2 focus-visible:ring-current disabled:cursor-wait disabled:opacity-60"
+                  className="min-h-9 rounded-md border border-current/25 bg-background/20 px-3 py-1 text-xs font-semibold outline-none transition-colors hover:bg-background/35 focus-visible:ring-2 focus-visible:ring-current disabled:cursor-wait disabled:opacity-60"
                   disabled={pendingAction !== null || action.disabled}
                   onClick={() => runAction(action, index)}
                 >
@@ -322,17 +322,17 @@ function FeedbackModal({ request, onResolve }) {
           <button
             type="submit"
             ref={isPrompt ? undefined : firstControlRef}
-            className={`glossy-button min-h-11 rounded-full px-5 py-2 text-sm font-bold outline-none transition-all focus-visible:ring-2 focus-visible:ring-offset-2 ${
+            className={`min-h-10 rounded-lg px-5 py-2 text-sm font-semibold outline-none transition-colors focus-visible:ring-2 focus-visible:ring-offset-2 ${
               options.destructive
-                ? "glossy-button--destructive focus-visible:ring-destructive"
-                : "glossy-button--primary focus-visible:ring-ring"
+                ? "bg-destructive text-white hover:bg-destructive/90 focus-visible:ring-destructive"
+                : "bg-primary text-primary-foreground hover:bg-primary/90 focus-visible:ring-ring"
             }`}
           >
             {options.confirmLabel ?? (isPrompt ? "Submit" : "Confirm")}
           </button>
           <button
             type="button"
-            className="glossy-button glossy-button--outline min-h-11 rounded-full px-5 py-2 text-sm font-bold outline-none transition-all focus-visible:ring-2 focus-visible:ring-ring"
+            className="min-h-10 rounded-lg border border-border bg-background px-5 py-2 text-sm font-semibold outline-none transition-colors hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
             aria-label={options.cancelAriaLabel ?? options.cancelLabel ?? "Cancel"}
             onClick={() => onResolve(request.id, cancelValue)}
           >

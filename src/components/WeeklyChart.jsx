@@ -33,22 +33,22 @@ export const WeeklyChart = React.memo(function WeeklyChart({ data }) {
                 className="group flex flex-1 flex-col items-center gap-2"
               >
                 <div
-                  className="relative flex h-40 w-full items-end justify-center rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                  className="relative flex h-40 w-full items-end justify-center rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                   title={`${d.fullLabel}: ${valueLabel}`}
                   tabIndex={0}
                   role="img"
                   aria-label={`${d.fullLabel}: ${valueLabel}${d.isToday ? ', today' : ''}`}
                 >
                   {/* track */}
-                  <div className="absolute inset-0 rounded-xl bg-muted/30 ring-1 ring-inset ring-border/40" />
+                  <div className="absolute inset-0 rounded-md bg-muted/25" />
 
                   {/* filled bar */}
                   <motion.div
                     className={cn(
-                      'relative w-full overflow-visible rounded-xl ring-1 ring-inset ring-white/10',
+                      'relative w-full overflow-visible rounded-md',
                       d.isToday
-                        ? 'bg-gradient-to-t from-primary to-primary/65 shadow-[0_6px_18px_-2px] shadow-primary/50'
-                        : 'bg-gradient-to-t from-primary/45 to-primary/20 group-hover:from-primary/65 group-hover:to-primary/35'
+                        ? 'bg-primary shadow-[0_6px_16px_-8px] shadow-primary/50'
+                        : 'bg-primary/25 group-hover:bg-primary/40'
                     )}
                     initial={shouldReduceMotion ? false : { height: 0 }}
                     animate={{ height: `${pct}%` }}
@@ -58,8 +58,6 @@ export const WeeklyChart = React.memo(function WeeklyChart({ data }) {
                         : { type: 'spring', stiffness: 120, damping: 18 }
                     }
                   >
-                    {/* glossy top highlight */}
-                    <div className="absolute inset-x-0 top-0 h-1/3 rounded-t-xl bg-gradient-to-b from-white/25 to-transparent" />
                   </motion.div>
 
                   {/* Keep every value visible, including days with no study. */}

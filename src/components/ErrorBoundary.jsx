@@ -33,7 +33,7 @@ export class ErrorBoundary extends Component {
           <button
             type="button"
             onClick={this.handleReload}
-            className="glossy-button glossy-button--primary min-h-11 rounded-full px-5 py-2 font-bold transition-all duration-200 ease-out hover:-translate-y-0.5 active:translate-y-px focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            className="min-h-10 rounded-lg bg-primary px-5 py-2 font-semibold text-primary-foreground shadow-sm transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
           >
             Reload application
           </button>
