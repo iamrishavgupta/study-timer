@@ -1,13 +1,13 @@
 {
-  "name": "Study Stopwatch",
-  "short_name": "Study Timer",
-  "description": "A focused study stopwatch and progress tracker.",
+  "name": "Study Watch",
+  "short_name": "Study Watch",
+  "description": "Find your focus. An atmospheric study workspace with precision timers, study planning, and calm analytics.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
-  "background_color": "#faf7f2",
-  "theme_color": "#d91424",
+  "background_color": "#090C0F",
+  "theme_color": "#0E1114",
   "icons": [
     {
       "src": "/favicon.svg",
@@ -16,10 +16,16 @@
       "purpose": "any"
     },
     {
-      "src": "/study.png",
-      "sizes": "512x512",
+      "src": "/icon-192.png",
+      "sizes": "192x192",
       "type": "image/png",
       "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
     }
   ]
 }

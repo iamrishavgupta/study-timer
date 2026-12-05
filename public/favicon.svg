@@ -1,41 +1,37 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none">
-  <!-- crown -->
-  <rect x="9" y="1.4" width="6" height="2.4" rx="0.6" fill="#2ea3f2"/>
-  <g stroke="#0d6fb8" stroke-width="0.5">
-    <path d="M10.2 1.6 V3.6"/>
-    <path d="M11.1 1.6 V3.6"/>
-    <path d="M12 1.6 V3.6"/>
-    <path d="M12.9 1.6 V3.6"/>
-    <path d="M13.8 1.6 V3.6"/>
-  </g>
-  <rect x="10.8" y="3.6" width="2.4" height="2" rx="0.4" fill="#0d6fb8"/>
-  <!-- speed lines -->
-  <path d="M4.6 5.4 L6.5 6.9" stroke="#f5b301" stroke-width="1.4" stroke-linecap="round"/>
-  <path d="M6.4 4.3 L7.5 5.2" stroke="#f7d24a" stroke-width="1.3" stroke-linecap="round"/>
-  <path d="M19.4 5.4 L17.5 6.9" stroke="#f5b301" stroke-width="1.4" stroke-linecap="round"/>
-  <path d="M17.6 4.3 L16.5 5.2" stroke="#f7d24a" stroke-width="1.3" stroke-linecap="round"/>
-  <!-- body -->
-  <circle cx="12" cy="14" r="8.2" fill="#2ea3f2"/>
-  <circle cx="12" cy="14" r="6" fill="#f7f1ec"/>
-  <!-- hour ticks -->
-  <g stroke="#1b1b1b" stroke-width="0.7" stroke-linecap="round">
-    <path d="M12 8.4 V9.6"/>
-    <path d="M14.8 9.15 L14.2 10.19"/>
-    <path d="M16.85 11.2 L15.81 11.8"/>
-    <path d="M17.6 14 H16.4"/>
-    <path d="M16.85 16.8 L15.81 16.2"/>
-    <path d="M14.8 18.85 L14.2 17.81"/>
-    <path d="M12 19.6 V18.4"/>
-    <path d="M9.2 18.85 L9.8 17.81"/>
-    <path d="M7.15 16.8 L8.19 16.2"/>
-    <path d="M6.4 14 H7.6"/>
-    <path d="M7.15 11.2 L8.19 11.8"/>
-    <path d="M9.2 9.15 L9.8 10.19"/>
-  </g>
-  <!-- hands -->
-  <g stroke="#1b1b1b" stroke-width="1" stroke-linecap="round">
-    <path d="M12 14 V9.8"/>
-    <path d="M12 14 L15.2 17.2"/>
-  </g>
-  <circle cx="12" cy="14" r="1" fill="#1b1b1b"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <radialGradient id="swBg" cx="50%" cy="44%" r="70%">
+      <stop offset="0%" stop-color="#1E2528" />
+      <stop offset="100%" stop-color="#0B0E11" />
+    </radialGradient>
+    <linearGradient id="swSage" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#C8E6D5" />
+      <stop offset="100%" stop-color="#6F9472" />
+    </linearGradient>
+    <linearGradient id="swGold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FCE7B2" />
+      <stop offset="100%" stop-color="#D7B27A" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="15" fill="url(#swBg)" />
+  <!-- Stopwatch crown -->
+  <rect x="26" y="7" width="12" height="5" rx="2.5" fill="#171C20" stroke="#7E9F7D" stroke-width="0.9" />
+  <rect x="29.5" y="11" width="5" height="3.5" fill="#171C20" />
+  <!-- Outer dark case & sage inner dial bezel -->
+  <circle cx="32" cy="36" r="20.5" fill="#14181B" stroke="#2D3834" stroke-width="1.2" />
+  <circle cx="32" cy="36" r="16.2" stroke="url(#swSage)" stroke-width="2" />
+  <path d="M22.5 34.5 A10 10 0 0 1 41.5 34.5" stroke="#9DB895" stroke-width="1.2" stroke-linecap="round" opacity="0.7" />
+  <!-- Tick marks -->
+  <line x1="32" y1="22.8" x2="32" y2="25.5" stroke="url(#swGold)" stroke-width="2" stroke-linecap="round" />
+  <line x1="18.8" y1="36" x2="21.5" y2="36" stroke="url(#swGold)" stroke-width="2" stroke-linecap="round" />
+  <line x1="42.5" y1="36" x2="45.2" y2="36" stroke="url(#swGold)" stroke-width="2" stroke-linecap="round" />
+  <!-- Glow & 4-point star -->
+  <circle cx="32" cy="37" r="7" fill="#D7B27A" opacity="0.16" />
+  <path d="M32 27.5 L33.7 31.8 L38 33.5 L33.7 35.2 L32 39.5 L30.3 35.2 L26 33.5 L30.3 31.8 Z" fill="url(#swGold)" />
+  <!-- Open book pages & sage cover -->
+  <path d="M20 46.5 Q26 42.8 32 46 Q38 42.8 44 46.5 L42.5 42.2 Q36.8 39.6 32 43.2 Q27.2 39.6 21.5 42.2 Z" fill="url(#swGold)" />
+  <path d="M19.5 47.4 Q26 44.2 32 47.8 Q38 44.2 44.5 47.4 L43 49.4 Q37.2 46.6 32 50.2 Q26.8 46.6 21 49.4 Z" fill="#89A885" />
+  <!-- Orbital swooshes -->
+  <path d="M46 19 C56 22 57 34 45 43 C52 33 52 24 44 20.5 Z" fill="url(#swSage)" />
+  <path d="M15 41 C9 48 16 54 24 49.5 C16.5 51.5 13 46.5 16.5 42.5 Z" fill="url(#swSage)" />
 </svg>

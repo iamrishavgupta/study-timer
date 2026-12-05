@@ -1,111 +1,128 @@
-# ⏱️ Study Stopwatch
+# Study Watch 2.0
 
-A focused study timer that makes every minute count. Track sessions with a slick chrome stopwatch, run Pomodoro cycles, set daily goals, and watch your progress build up across the week — all synced to the cloud so your data follows you everywhere.
+**Find your focus.**
 
-![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=white)
-![Vite](https://img.shields.io/badge/Vite-6-646CFF?logo=vite&logoColor=white)
-![Tailwind CSS](https://img.shields.io/badge/Tailwind-4-38BDF8?logo=tailwindcss&logoColor=white)
-![Firebase](https://img.shields.io/badge/Firebase-Auth%20%2B%20Firestore-FFCA28?logo=firebase&logoColor=black)
+Study Watch 2.0 is a calm, atmospheric study and productivity workspace built with **Next.js App Router**, **TypeScript**, **Tailwind CSS v4**, **Atmospheric Glass** UI, **Motion**, **GSAP**, **Lenis**, **Recharts**, **Howler.js**, **dnd-kit**, **cmdk**, **Dexie**, and **Firebase** (Authentication, Cloud Firestore, and Storage).
 
-## ✨ Features
+---
 
-- **Stopwatch & Pomodoro** — count up freely or run focused 25/5 work–break cycles with optional auto-loop.
-- **Chrome digital stopwatch** — a hand-built device UI with a cyan seven-segment LCD, tick dial, and working side pushers.
-- **Fullscreen focus mode** — distraction-free giant readout with a soft glowing panel.
-- **Daily goals** — pick a target (1–12h), tracked live with a progress ring.
-- **Insights** — a Monday–Sunday weekly bar chart and a per-subject time breakdown.
-- **Sessions** — save each study block with a name and subject, and review your history.
-- **Streaks** — keep your day-over-day study streak alive.
-- **Accounts & sync** — email/password or Google sign-in, with data saved per user in Firestore.
-- **Light / dark theme** and a fully responsive layout.
+## Architecture & Routes
 
-## 🛠️ Tech Stack
+| Route | Purpose |
+| --- | --- |
+| `/` | Immersive focus workspace: fullscreen wallpaper backdrop, timestamp-accurate timer (`Stopwatch`, `Pomodoro`, `Countdown`, `Short break`, `Long break`, `Clock`), Zen mode, floating utility dock, collapsible progress & Today’s Plan widgets, and Picture-in-Picture mini timer |
+| `/planner` | Study planner with Today, Upcoming, Inbox, Overdue, Weekly Planning, and Completed views; drag-and-drop reordering (`dnd-kit`); subtasks; recurrence; task-linked focus sessions |
+| `/calendar` | Daily, Weekly, Monthly, and Agenda study calendar with drag-and-drop time blocking, resizable blocks, exams, revision reminders, and completed sessions |
+| `/subjects` & `/subjects/[id]` | Subject management with custom colors, Lucide icons, weekly targets, and per-subject analytics |
+| `/insights` | Linear-inspired analytics workspace with Recharts visualizations, factual study observations, date/subject filters, and a GitHub-style study activity heatmap |
+| `/sessions` | Searchable, filterable, sortable session history with notes, inline editing, undoable deletion, manual entry, CSV/JSON/PDF export, and validated duplicate-safe JSON import |
+| `/exams` | Exam preparation with countdowns, syllabus difficulty tracking, spaced-repetition review intervals, and rule-based study plan generation |
+| `/atmosphere` | Atmosphere Studio with 21 visually audited study scenes, adaptive color palettes, custom wallpaper uploads, environmental layers, and a 12-channel ambient sound mixer + YouTube Music embed |
+| `/settings` | Organized preferences across General, Appearance, Timer, Goals, Notifications, Performance, Account & Sync, and Data/Danger Zone |
+| `/login` | Firebase Email/Password & Google OAuth authentication + password reset + guest continuation |
+| `/welcome` | Optional Dusk-inspired product overview page powered by GSAP ScrollTrigger and Lenis |
 
-- **React 18** + **Vite 6**
-- **Tailwind CSS v4** with a custom oklch theme
-- **Firebase** Authentication + Cloud Firestore
-- **Framer Motion** for animation
-- **lucide-react** + custom SVG logo icons
+---
 
-## 🚀 Getting Started
+## Technology Stack
+
+- **Core**: Next.js 16 (App Router), React 19, TypeScript (`strict: true`), Tailwind CSS v4, Radix UI primitives
+- **State & Persistence**: Zustand, Dexie (IndexedDB offline persistence), `localStorage` recovery drafts, Firebase Auth, Cloud Firestore (`persistentLocalCache`), Firebase Storage
+- **Validation & Forms**: Zod, React Hook Form (`@hookform/resolvers`)
+- **Motion & Interaction**: Motion (`motion/react`), GSAP + ScrollTrigger, Lenis, `@dnd-kit/core` + `@dnd-kit/sortable`, `cmdk`
+- **Audio & Visualization**: Howler.js + Web Audio procedural synthesis, Recharts, Lucide React, `date-fns`
+- **Testing**: Vitest, Testing Library, Playwright
+
+---
+
+## Installation & Local Development
 
 ### Prerequisites
-- Node.js 18+
+- Node.js 20+ (tested on Node 24)
 - A Firebase project with **Authentication** (Email/Password + Google) and **Cloud Firestore** enabled
 
-### Installation
+### Setup
 
 ```bash
 git clone https://github.com/iamrishavgupta/study-timer.git
 cd study-timer
 npm install
+cp .env.example .env.local
 ```
 
-### Configure Firebase
+### Environment Variables
 
-Update the config in `src/firebase.js` with your own Firebase web app credentials:
-
-```js
-const firebaseConfig = {
-  apiKey: "…",
-  authDomain: "…",
-  projectId: "…",
-  storageBucket: "…",
-  messagingSenderId: "…",
-  appId: "…",
-};
-```
-
-In the Firebase console:
-1. **Authentication → Sign-in method** — enable **Email/Password** and **Google**.
-2. **Authentication → Settings → Authorized domains** — add `localhost` and your deployed domain.
-3. **Firestore** — create the database and lock the rules down to authenticated users.
-
-### Run
+Configure `.env.local` (or Vercel Environment Variables):
 
 ```bash
-npm run dev      # start the dev server
-npm run build    # production build
-npm run preview  # preview the build locally
+# Public Firebase Web App config (preserved fallback defaults exist in src/services/firebase/config.ts)
+NEXT_PUBLIC_FIREBASE_API_KEY=
+NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN=
+NEXT_PUBLIC_FIREBASE_PROJECT_ID=
+NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET=
+NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID=
+NEXT_PUBLIC_FIREBASE_APP_ID=
+
+# Optional: Firebase Storage cross-device wallpaper sync (requires Blaze plan; defaults to local IndexedDB on Spark $0 plan)
+NEXT_PUBLIC_FIREBASE_STORAGE_ENABLED=false
+
+# Optional Firebase App Check
+NEXT_PUBLIC_FIREBASE_APP_CHECK_SITE_KEY=
+
+# Optional server-only AI endpoint keys (never exposed to client)
+GEMINI_API_KEY=
+OPENAI_API_KEY=
 ```
 
-## 🔤 Brand Font
+### Run Locally
 
-The header uses the **Redtown** font from `public/fonts/Redtown-Regular.otf`. If the file is missing, it gracefully falls back to a similar slab serif. Swap in your own font by replacing the file and updating the `@font-face` rule in `src/index.css`.
-
-## ☁️ Deployment (Vercel)
-
-1. Push the repo to GitHub.
-2. Import it at [vercel.com](https://vercel.com) — the **Vite** preset is auto-detected (Build: `npm run build`, Output: `dist`).
-3. Deploy, then add your `*.vercel.app` domain to Firebase **Authorized domains** so sign-in works.
-
-An `vercel.json` rewrite is already included so the SPA serves correctly on every route.
-
-## 📁 Project Structure
-
+```bash
+npm run dev       # Start Next.js development server on http://localhost:3000
+npm run build     # Build production Next.js bundle
+npm run start     # Serve production build
 ```
-src/
-├── components/
-│   ├── ui/                  # Button, Card, Input, Label
-│   ├── StopwatchDevice.jsx  # the chrome stopwatch
-│   ├── SevenSegmentDisplay.jsx
-│   ├── WeeklyChart.jsx
-│   ├── SubjectBreakdown.jsx
-│   ├── GoalRing.jsx
-│   └── Icons.jsx            # custom colored logo icons
-├── lib/
-│   ├── stats.js             # analytics helpers
-│   └── utils.js
-├── App.jsx                  # main app
-├── AuthContext.jsx          # auth provider
-├── Login.jsx                # auth screen
-└── firebase.js              # Firebase init
-```
-
-## 📄 License
-
-Released under the MIT License. The bundled Redtown font is subject to its own license — verify usage rights before commercial deployment.
 
 ---
 
-Made with ❤️ by [Rishav](https://github.com/iamrishavgupta)
+## Data Migration & Backward Compatibility
+
+Study Watch 2.0 is designed for a zero-data-loss upgrade from v1:
+
+1. **Firestore Users & Sessions**:
+   - Reads existing `users/{uid}` documents (`dailyGoal`, `weeklyGoal`, `pomodoroConfig`, `pomodoroLoop`, `baselineTotal`, `sessionStorageVersion`, `activeTimerLease`) and `users/{uid}/sessions/{storageId}` subcollections cleanly.
+   - Automatically migrates any unmigrated v1 `users/{uid}.sessions` array into `users/{uid}/sessions/*` without deleting the legacy rollback array.
+   - All v2 sessions include required v1 fields (`id`, `name`, `subject`, `duration`, `timestamp`) so they remain compatible with both v1 and updated Firestore rules.
+2. **Local Storage & Tasks**:
+   - Automatically migrates `study-focus-tasks:{uid}`, `study-stopwatch:preferences:{uid}`, `study-focus-wallpaper:{uid}`, `study-focus-audio:{uid}`, and `study-stopwatch:timer-draft:{uid}` into typed v2 records and Dexie IndexedDB.
+3. **Guest Mode & Account Merge**:
+   - Users can study immediately without signing in. When signing in on a device that holds guest sessions or tasks, Study Watch prompts to merge them safely into the Firebase account without creating duplicates.
+4. **Deploying Updated Security Rules**:
+   - Updated Firestore rules for tasks, subjects, exams, presets, and sound mixes are in `firestore.rules`.
+   - Deploy via Firebase CLI on the Spark ($0/mo) plan:
+     ```bash
+     firebase deploy --only firestore:rules --project stopwatch-2a87a
+     ```
+   - Custom wallpaper uploads default to instant local IndexedDB storage (no Firebase Storage bucket required). If you upgrade to Blaze and set `NEXT_PUBLIC_FIREBASE_STORAGE_ENABLED=true`, you can also deploy `storage.rules`.
+   - Until rules are deployed, Study Watch automatically falls back to `users/{uid}.v2Workspace` and local IndexedDB for new entities so no user loses data.
+
+---
+
+## Testing & Verification
+
+```bash
+npm run typecheck   # Strict TypeScript check (tsc --noEmit)
+npm run lint        # ESLint (eslint-config-next)
+npm test            # Vitest unit & integration tests (timer math, stats, migrations, security, store)
+npm run test:e2e    # Playwright end-to-end tests across Desktop & Mobile viewports
+npm run build       # Production Next.js build verification
+```
+
+---
+
+## Deployment (Vercel)
+
+1. Push the `study-watch-v2` (or merged `main`) branch to GitHub.
+2. Import or redeploy in Vercel — `vercel.json` is configured with `"framework": "nextjs"` and security headers.
+3. Add your `NEXT_PUBLIC_FIREBASE_*` environment variables in Vercel Project Settings.
+4. Verify your Vercel domain is listed under **Firebase Console → Authentication → Settings → Authorized domains**.
+5. Deploy updated `firestore.rules` via Firebase CLI (or Firebase Console → Firestore → Rules).

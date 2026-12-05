@@ -17,7 +17,78 @@ service cloud.firestore {
         && data.duration is number
         && data.duration >= 0
         && data.duration <= 315360000
-        && data.timestamp is string;
+        && data.timestamp is string
+        && (!('notes' in data) || (data.notes is string && data.notes.size() <= 2000))
+        && (!('taskId' in data) || data.taskId == null || (data.taskId is string && data.taskId.size() <= 128))
+        && (!('subjectId' in data) || data.subjectId == null || (data.subjectId is string && data.subjectId.size() <= 128));
+    }
+
+    function validTask() {
+      let data = request.resource.data;
+      return data.id is string
+        && data.id.size() > 0
+        && data.id.size() <= 128
+        && data.title is string
+        && data.title.size() > 0
+        && data.title.size() <= 240
+        && data.completed is bool
+        && data.estimatedMinutes is number
+        && data.estimatedMinutes >= 1
+        && data.estimatedMinutes <= 1440
+        && data.actualSeconds is number
+        && data.actualSeconds >= 0
+        && data.actualSeconds <= 315360000;
+    }
+
+    function validSubject() {
+      let data = request.resource.data;
+      return data.id is string
+        && data.id.size() > 0
+        && data.id.size() <= 128
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 100
+        && data.color is string
+        && data.color.size() <= 32
+        && data.archived is bool;
+    }
+
+    function validExam() {
+      let data = request.resource.data;
+      return data.id is string
+        && data.id.size() > 0
+        && data.id.size() <= 128
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 200
+        && data.examDate is string
+        && data.targetHours is number
+        && data.targetHours >= 0
+        && data.targetHours <= 5000;
+    }
+
+    function validPreset() {
+      let data = request.resource.data;
+      return data.id is string
+        && data.id.size() > 0
+        && data.id.size() <= 128
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 80
+        && data.focusMinutes is number
+        && data.focusMinutes >= 1
+        && data.focusMinutes <= 180;
+    }
+
+    function validSoundMix() {
+      let data = request.resource.data;
+      return data.id is string
+        && data.id.size() > 0
+        && data.id.size() <= 128
+        && data.name is string
+        && data.name.size() > 0
+        && data.name.size() <= 80
+        && data.tracks is map;
     }
 
     match /users/{userId} {
@@ -26,6 +97,31 @@ service cloud.firestore {
       match /sessions/{sessionId} {
         allow read, delete: if owns(userId);
         allow create, update: if owns(userId) && validSession();
+      }
+
+      match /tasks/{taskId} {
+        allow read, delete: if owns(userId);
+        allow create, update: if owns(userId) && validTask();
+      }
+
+      match /subjects/{subjectId} {
+        allow read, delete: if owns(userId);
+        allow create, update: if owns(userId) && validSubject();
+      }
+
+      match /exams/{examId} {
+        allow read, delete: if owns(userId);
+        allow create, update: if owns(userId) && validExam();
+      }
+
+      match /presets/{presetId} {
+        allow read, delete: if owns(userId);
+        allow create, update: if owns(userId) && validPreset();
+      }
+
+      match /soundMixes/{mixId} {
+        allow read, delete: if owns(userId);
+        allow create, update: if owns(userId) && validSoundMix();
       }
     }
   }
