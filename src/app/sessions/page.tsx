@@ -361,7 +361,7 @@ function SessionsContent() {
         </div>
 
         {(query || subjectFilter !== "all" || dateFilter || durationFilter !== "all") && (
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>
               Showing {filtered.length} of {sessions.length} session(s)
             </span>
@@ -390,8 +390,8 @@ function SessionsContent() {
         ) : (
           <>
             {/* Desktop Table */}
-            <div className="glass-panel hidden overflow-hidden rounded-2xl md:block">
-              <table className="w-full text-left text-sm">
+            <div className="glass-panel hidden overflow-x-auto rounded-2xl md:block">
+              <table className="w-full min-w-[36rem] text-left text-sm">
                 <thead className="border-b border-white/10 bg-white/[0.03] text-xs text-muted-foreground">
                   <tr>
                     <th className="px-4 py-3 font-medium">Session</th>

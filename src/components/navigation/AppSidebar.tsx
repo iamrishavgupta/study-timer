@@ -85,22 +85,27 @@ export function AppSidebar() {
       aria-label="Workspace navigation"
       className={cn(
         "glass-panel sticky top-4 hidden h-[calc(100dvh-2rem)] shrink-0 flex-col rounded-2xl p-3 transition-[width] duration-200 md:flex",
-        collapsed ? "w-[4.5rem]" : "w-64"
+        collapsed ? "w-[4.5rem]" : "w-[4.5rem] lg:w-64"
       )}
     >
       {/* Brand header */}
-      <div className="flex items-center justify-between gap-2 px-1 pb-3">
+      <div
+        className={cn(
+          "flex items-center gap-2 px-1 pb-3",
+          collapsed ? "justify-center" : "justify-center lg:justify-between"
+        )}
+      >
         <Link
           href="/"
           className="flex min-w-0 items-center rounded-xl p-1 outline-none focus-visible:ring-2 focus-visible:ring-[var(--sw-accent,#C8E6D5)]"
         >
-          <StudyWatchLogo variant="sidebar" collapsed={collapsed} />
+          <StudyWatchLogo variant="sidebar" collapsed={collapsed} labelClassName="hidden lg:block" />
         </Link>
 
         <button
           type="button"
           onClick={toggleCollapsed}
-          className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/[0.08] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sw-accent,#C8E6D5)]"
+          className="hidden size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/[0.08] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sw-accent,#C8E6D5)] lg:inline-flex"
           aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
         >
@@ -114,15 +119,15 @@ export function AppSidebar() {
         onClick={() => setCommandPaletteOpen(true)}
         className={cn(
           "mb-3 flex cursor-pointer items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] px-2.5 py-2 text-xs text-muted-foreground transition-colors hover:border-white/20 hover:bg-white/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sw-accent,#C8E6D5)]",
-          collapsed && "justify-center px-0"
+          collapsed ? "justify-center px-0" : "justify-center px-0 lg:justify-start lg:px-2.5"
         )}
         title="Command Palette (Ctrl/Cmd + K)"
       >
         <CommandIcon className="size-3.5 shrink-0" />
         {!collapsed && (
           <>
-            <span className="flex-1 text-left">Search commands…</span>
-            <kbd className="rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px]">
+            <span className="hidden flex-1 text-left lg:inline">Search commands…</span>
+            <kbd className="hidden rounded border border-white/15 bg-white/[0.05] px-1.5 py-0.5 font-mono text-[10px] lg:inline">
               ⌘K
             </kbd>
           </>
@@ -140,10 +145,11 @@ export function AppSidebar() {
             <Link
               key={route.href}
               href={route.href}
-              title={collapsed ? route.label : undefined}
+              title={route.label}
+              aria-label={route.label}
               className={cn(
                 "relative isolate flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[var(--sw-accent,#C8E6D5)]",
-                collapsed && "justify-center px-0",
+                collapsed ? "justify-center px-0" : "justify-center px-0 lg:justify-start lg:px-3",
                 active
                   ? "text-foreground"
                   : "text-muted-foreground hover:bg-white/[0.04] hover:text-foreground"
@@ -163,7 +169,7 @@ export function AppSidebar() {
                   active ? "text-[var(--sw-accent,#C8E6D5)]" : "text-muted-foreground"
                 )}
               />
-              {!collapsed && <span className="truncate">{route.label}</span>}
+              {!collapsed && <span className="hidden truncate lg:inline">{route.label}</span>}
             </Link>
           );
         })}
@@ -171,7 +177,16 @@ export function AppSidebar() {
 
       {/* Bottom account & sync */}
       <div className="mt-3 space-y-2 border-t border-white/10 pt-3">
-        {!collapsed && <SyncIndicator />}
+        {!collapsed && (
+          <>
+            <div className="hidden lg:block">
+              <SyncIndicator />
+            </div>
+            <div className="flex justify-center lg:hidden">
+              <SyncIndicator compact />
+            </div>
+          </>
+        )}
         {collapsed && (
           <div className="flex justify-center">
             <SyncIndicator compact />
@@ -183,18 +198,18 @@ export function AppSidebar() {
             href="/login"
             className={cn(
               "flex items-center gap-2.5 rounded-xl border border-white/10 bg-white/[0.04] px-3 py-2 text-xs font-medium text-foreground transition-colors hover:bg-white/[0.09]",
-              collapsed && "justify-center px-0"
+              collapsed ? "justify-center px-0" : "justify-center px-0 lg:justify-start lg:px-3"
             )}
             title="Sign in to sync across devices"
           >
             <LogIn className="size-4 shrink-0 text-[var(--sw-accent,#C8E6D5)]" />
-            {!collapsed && <span>Sign in to sync</span>}
+            {!collapsed && <span className="hidden lg:inline">Sign in to sync</span>}
           </Link>
         ) : (
           <div
             className={cn(
               "flex items-center gap-2 rounded-xl border border-white/10 bg-white/[0.03] p-2",
-              collapsed && "justify-center"
+              collapsed ? "justify-center" : "justify-center lg:justify-start"
             )}
           >
             <div className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--sw-accent-tint,rgba(200,230,213,0.15))] text-xs font-semibold uppercase text-[var(--sw-accent,#C8E6D5)]">
@@ -202,7 +217,7 @@ export function AppSidebar() {
             </div>
             {!collapsed && (
               <>
-                <div className="min-w-0 flex-1">
+                <div className="hidden min-w-0 flex-1 lg:block">
                   <p className="truncate text-xs font-medium text-foreground" title={userEmail || ""}>
                     {userEmail || "Account"}
                   </p>
@@ -210,7 +225,7 @@ export function AppSidebar() {
                 <button
                   type="button"
                   onClick={handleSignOut}
-                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground"
+                  className="hidden size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-white/10 hover:text-foreground lg:inline-flex"
                   title="Sign out"
                   aria-label="Sign out"
                 >

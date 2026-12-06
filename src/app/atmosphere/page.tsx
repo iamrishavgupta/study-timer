@@ -152,8 +152,8 @@ export default function AtmosphereStudioPage() {
                   style={{ backgroundColor: `rgba(9, 12, 15, ${preferences.overlayOpacity / 100})` }}
                 />
                 <div className="focus-vignette absolute inset-0" />
-                <div className="absolute inset-0 flex flex-col justify-between p-5">
-                  <div className="flex items-center justify-between gap-2">
+                <div className="absolute inset-0 flex flex-col justify-between p-3.5 sm:p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <Badge variant="accent">Active Scene</Badge>
                     <Button
                       size="sm"
@@ -166,7 +166,7 @@ export default function AtmosphereStudioPage() {
                   </div>
 
                   <div>
-                    <p className="text-lg font-semibold text-white">{activeWallpaper.name}</p>
+                    <p className="text-base font-semibold text-white sm:text-lg">{activeWallpaper.name}</p>
                     <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-white/70">
                       <span>{activeWallpaper.category}</span>
                       <span>·</span>
@@ -299,7 +299,7 @@ export default function AtmosphereStudioPage() {
           {/* Search, Random, Upload, and Categories */}
           <div className="glass-panel space-y-3 rounded-2xl p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="relative min-w-52 flex-1">
+              <div className="relative min-w-0 flex-1 basis-52">
                 <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
                 <Input
                   value={query}

@@ -55,15 +55,15 @@ export function FloatingTopNav({ hidden = false }: { hidden?: boolean }) {
       {/* Brand mark */}
       <Link
         href="/"
-        className="glass-pill flex items-center rounded-full px-3 py-1.5 transition-colors hover:border-white/25"
+        className="glass-pill flex shrink-0 items-center rounded-full px-2.5 py-1.5 transition-colors hover:border-white/25 sm:px-3"
       >
         <StudyWatchLogo variant="pill" />
       </Link>
 
-      {/* Compact Desktop Workspace Pills */}
+      {/* Compact Tablet (icons) & Desktop (icon + label) Workspace Pills */}
       <nav
         aria-label="Primary workspace navigation"
-        className="glass-pill hidden items-center gap-1 rounded-full p-1 lg:flex"
+        className="glass-pill hidden max-w-full items-center gap-1 overflow-x-auto rounded-full p-1 [scrollbar-width:none] md:flex"
       >
         {[
           { href: "/planner", label: "Planner", icon: ListTodo },
@@ -78,17 +78,19 @@ export function FloatingTopNav({ hidden = false }: { hidden?: boolean }) {
             <Link
               key={item.href}
               href={item.href}
-              className="inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-medium text-white/75 transition-colors hover:bg-white/[0.08] hover:text-white"
+              title={item.label}
+              aria-label={item.label}
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs font-medium text-white/75 transition-colors hover:bg-white/[0.08] hover:text-white lg:px-3"
             >
               <Icon className="size-3.5" />
-              <span>{item.label}</span>
+              <span className="hidden lg:inline">{item.label}</span>
             </Link>
           );
         })}
       </nav>
 
       {/* Right controls */}
-      <div className="flex items-center gap-2">
+      <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
         <div className="hidden sm:block">
           <SyncIndicator compact />
         </div>
@@ -96,13 +98,13 @@ export function FloatingTopNav({ hidden = false }: { hidden?: boolean }) {
         <button
           type="button"
           onClick={() => setCommandPaletteOpen(true)}
-          className="glass-pill inline-flex h-9 cursor-pointer items-center gap-2 rounded-full px-3 text-xs font-medium text-white/80 transition-colors hover:border-white/25 hover:text-white"
+          className="glass-pill inline-flex h-9 cursor-pointer items-center gap-2 rounded-full px-2.5 text-xs font-medium text-white/80 transition-colors hover:border-white/25 hover:text-white lg:px-3"
           title="Command Palette (Ctrl/Cmd + K)"
           aria-label="Open command palette"
         >
           <CommandIcon className="size-3.5" />
-          <span className="hidden md:inline">Command</span>
-          <kbd className="hidden rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-white/65 md:inline">
+          <span className="hidden lg:inline">Command</span>
+          <kbd className="hidden rounded bg-white/10 px-1.5 py-0.5 font-mono text-[10px] text-white/65 lg:inline">
             ⌘K
           </kbd>
         </button>
@@ -128,7 +130,7 @@ export function FloatingTopNav({ hidden = false }: { hidden?: boolean }) {
             <DropdownMenu.Content
               align="end"
               sideOffset={8}
-              className="glass-panel-elevated z-50 w-56 rounded-2xl p-2 text-sm text-foreground shadow-2xl"
+              className="glass-panel-elevated z-50 w-56 max-w-[calc(100vw-1.5rem)] rounded-2xl p-2 text-sm text-foreground shadow-2xl"
             >
               <div className="mb-1.5 rounded-xl bg-white/[0.04] px-3 py-2">
                 <p className="text-[11px] text-muted-foreground">

@@ -129,11 +129,11 @@ export function FloatingDock({
       <nav
         aria-label="Utility dock"
         className={cn(
-          "relative z-30 mx-auto transition-opacity duration-500",
+          "relative z-30 mx-auto max-w-full transition-opacity duration-500",
           hidden ? "pointer-events-none opacity-0" : "opacity-100"
         )}
       >
-        <div className="glass-panel-elevated flex items-center gap-1 rounded-2xl px-2 py-1.5 sm:gap-1.5 sm:px-3 sm:py-2">
+        <div className="glass-panel-elevated flex max-w-full items-center gap-1 overflow-x-auto rounded-2xl px-2 py-1.5 [scrollbar-width:none] sm:gap-1.5 sm:px-3 sm:py-2 [@media(max-height:520px)]:py-1">
           {dockItems
             .filter((item) => visible.has(item.key))
             .map((item) => {

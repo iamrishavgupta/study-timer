@@ -142,10 +142,10 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="relative flex min-h-dvh w-full items-center justify-center overflow-hidden p-4">
+    <div className="relative flex min-h-dvh w-full items-center justify-center overflow-x-hidden overflow-y-auto px-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-[max(4.5rem,calc(env(safe-area-inset-top)+3.5rem))] sm:p-6">
       <WallpaperBackdrop />
 
-      <div className="fixed left-4 top-4 z-20">
+      <div className="fixed left-[max(1rem,env(safe-area-inset-left))] top-[max(0.75rem,env(safe-area-inset-top))] z-20">
         <Button asChild variant="glass" size="sm">
           <Link href="/">
             <ArrowLeft className="size-3.5" />
@@ -158,11 +158,11 @@ export default function LoginPage() {
         initial={{ opacity: 0, y: 18, scale: 0.98 }}
         animate={{ opacity: 1, y: 0, scale: 1 }}
         transition={{ type: "spring", stiffness: 220, damping: 24 }}
-        className="glass-panel-elevated relative z-10 w-full max-w-md rounded-3xl p-7 shadow-2xl"
+        className="glass-panel-elevated relative z-10 my-auto w-full max-w-md rounded-3xl p-5 shadow-2xl sm:p-7"
       >
         <div className="mb-6 flex flex-col items-center text-center">
           <h1 className="flex justify-center">
-            <StudyWatchLogo variant="full" className="h-[4.5rem] sm:h-20" />
+            <StudyWatchLogo variant="full" className="h-14 sm:h-20" />
           </h1>
           <p className="mt-2 text-xs text-muted-foreground">
             {isSignup

@@ -91,17 +91,18 @@ export default function WelcomePage() {
     <div ref={containerRef} className="min-h-dvh bg-[#090C0F] text-[#F4F5F2]">
       {/* Floating minimal topbar */}
       <header className="sticky top-0 z-30 border-b border-white/10 bg-[#090C0F]/80 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-3.5 sm:px-6">
-          <Link href="/" className="flex items-center">
-            <StudyWatchLogo variant="pill" showTagline={false} markClassName="size-8" />
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-3 sm:px-6 sm:py-3.5">
+          <Link href="/" className="flex shrink-0 items-center">
+            <StudyWatchLogo variant="pill" showTagline={false} markClassName="size-7 sm:size-8" />
           </Link>
-          <div className="flex items-center gap-2">
-            <Button asChild size="sm" variant="ghost">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            <Button asChild size="sm" variant="ghost" className="px-2.5 sm:px-3">
               <Link href="/login">Sign in</Link>
             </Button>
-            <Button asChild size="sm">
+            <Button asChild size="sm" className="px-3">
               <Link href="/">
-                Open Focus Room
+                <span className="sm:hidden">Focus</span>
+                <span className="hidden sm:inline">Open Focus Room</span>
                 <ArrowRight className="size-3.5" />
               </Link>
             </Button>
@@ -110,7 +111,7 @@ export default function WelcomePage() {
       </header>
 
       {/* Hero Section */}
-      <section className="relative overflow-hidden px-4 py-20 sm:px-6 sm:py-28">
+      <section className="relative overflow-hidden px-4 py-12 sm:px-6 sm:py-24">
         <div
           className="pointer-events-none absolute inset-0 opacity-35"
           aria-hidden="true"
@@ -128,11 +129,11 @@ export default function WelcomePage() {
             data-hero-reveal
             className="mx-auto mb-6 flex justify-center"
           >
-            <StudyWatchLogo variant="full" className="h-16 sm:h-20" />
+            <StudyWatchLogo variant="full" className="h-14 sm:h-20" />
           </div>
           <h1
             data-hero-reveal
-            className="text-4xl font-semibold tracking-tight text-white sm:text-6xl"
+            className="text-3xl font-semibold tracking-tight text-white sm:text-5xl lg:text-6xl"
           >
             A calm, atmospheric workspace built for deep study.
           </h1>

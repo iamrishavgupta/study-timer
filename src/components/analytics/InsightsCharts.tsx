@@ -121,7 +121,7 @@ export function InsightsCharts({
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       {/* Weekly Study Bar Chart */}
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Weekly Study Volume</CardTitle>
           <CardDescription>Hours logged per day across the current Monday–Sunday week</CardDescription>
@@ -150,7 +150,7 @@ export function InsightsCharts({
       </Card>
 
       {/* 30-Day Study Activity Line/Area Chart */}
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>30-Day Activity Trend</CardTitle>
           <CardDescription>Daily focus minutes over the past 30 days</CardDescription>
@@ -182,7 +182,7 @@ export function InsightsCharts({
       </Card>
 
       {/* Subject Distribution Donut */}
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Subject Distribution</CardTitle>
           <CardDescription>Share of focus time across subjects</CardDescription>
@@ -220,7 +220,7 @@ export function InsightsCharts({
       </Card>
 
       {/* Hour of Day Rhythm */}
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Hour-of-Day Rhythm</CardTitle>
           <CardDescription>Total minutes studied by start hour</CardDescription>
@@ -243,7 +243,7 @@ export function InsightsCharts({
       </Card>
 
       {/* Day of Week Activity */}
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Day-of-Week Consistency</CardTitle>
           <CardDescription>Cumulative study hours by weekday</CardDescription>
@@ -262,7 +262,7 @@ export function InsightsCharts({
       </Card>
 
       {/* Session Duration Distribution */}
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Session Length Distribution</CardTitle>
           <CardDescription>Frequency of short vs deep study blocks</CardDescription>
@@ -281,7 +281,7 @@ export function InsightsCharts({
       </Card>
 
       {/* Goal Completion Chart */}
-      <Card>
+      <Card className="min-w-0">
         <CardHeader>
           <CardTitle>Goal Completion</CardTitle>
           <CardDescription>Percentage of your daily, weekly, and monthly targets</CardDescription>
@@ -301,7 +301,7 @@ export function InsightsCharts({
 
       {/* Planned vs Actual Study Time */}
       {plannedVsActual.length > 0 && (
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
             <CardTitle>Planned vs Actual Study Time</CardTitle>
             <CardDescription>Estimated task minutes compared with logged task focus time</CardDescription>

@@ -66,7 +66,7 @@ export function TimerControls({
   return (
     <div
       className={cn(
-        "mt-6 flex flex-wrap items-center justify-center gap-2.5 transition-opacity duration-500",
+        "mt-4 flex max-w-full flex-wrap items-center justify-center gap-2 transition-opacity duration-500 sm:mt-6 sm:gap-2.5 [@media(max-height:520px)]:mt-2.5",
         hidden ? "pointer-events-none opacity-0" : "opacity-100"
       )}
     >
@@ -85,7 +85,7 @@ export function TimerControls({
       <button
         type="button"
         onClick={onToggle}
-        className="inline-flex h-12 min-w-[8.5rem] cursor-pointer items-center justify-center gap-2 rounded-full bg-[var(--sw-accent,#C8E6D5)] px-6 text-sm font-semibold text-[#090C0F] shadow-[0_12px_32px_rgba(0,0,0,0.35)] transition-transform hover:brightness-105 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+        className="inline-flex h-11 min-w-[7rem] cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[var(--sw-accent,#C8E6D5)] px-4 text-xs font-semibold text-[#090C0F] shadow-[0_12px_32px_rgba(0,0,0,0.35)] transition-transform hover:brightness-105 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white sm:h-12 sm:min-w-[8.5rem] sm:gap-2 sm:px-6 sm:text-sm [@media(max-height:520px)]:h-10"
         title={isRunning ? "Pause (Space)" : "Start (Space)"}
         aria-label={isRunning ? "Pause timer" : "Start timer"}
       >
@@ -133,7 +133,7 @@ export function TimerControls({
           <button
             type="button"
             onClick={onOpenPresets}
-            className="glass-pill inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-full px-4 text-xs font-medium text-white/80 transition hover:border-white/25 hover:text-white"
+            className="glass-pill inline-flex h-11 cursor-pointer items-center gap-1.5 rounded-full px-3 text-xs font-medium text-white/80 transition hover:border-white/25 hover:text-white sm:px-4"
             title="Presets & Timer Settings"
           >
             <SlidersHorizontal className="size-3.5" />

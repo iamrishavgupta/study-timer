@@ -235,7 +235,7 @@ export default function PlannerPage() {
               <option key={s.id} value={s.name} />
             ))}
           </datalist>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <Input
               type="number"
               min={5}
@@ -246,7 +246,7 @@ export default function PlannerPage() {
               aria-label="Estimated minutes"
             />
             <span className="text-xs text-muted-foreground">min</span>
-            <Button type="submit" disabled={!quickTitle.trim()}>
+            <Button type="submit" className="ml-auto sm:ml-0" disabled={!quickTitle.trim()}>
               <Plus className="size-4" />
               Add
             </Button>
@@ -292,14 +292,14 @@ export default function PlannerPage() {
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
+          <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+            <div className="relative min-w-0 flex-1 sm:flex-initial">
               <Search className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
               <Input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Search tasks…"
-                className="h-9 w-48 pl-8 text-xs"
+                className="h-9 w-full pl-8 text-xs sm:w-48"
               />
             </div>
             <select
@@ -320,7 +320,7 @@ export default function PlannerPage() {
         </div>
 
         {tab === "overdue" && counts.overdue > 0 && (
-          <div className="glass-panel flex items-center justify-between gap-3 rounded-2xl border-[#E7C5A4]/30 px-4 py-3">
+          <div className="glass-panel flex flex-wrap items-center justify-between gap-3 rounded-2xl border-[#E7C5A4]/30 px-4 py-3">
             <p className="text-xs text-[#E7C5A4]">
               You have {counts.overdue} unfinished task(s) from earlier dates.
             </p>
@@ -561,7 +561,7 @@ function SortableTaskRow({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1">
+      <div className="flex basis-full items-center justify-end gap-1 sm:basis-auto sm:shrink-0 sm:justify-start">
         {!task.completed && (
           <Button size="sm" variant="secondary" onClick={onStartFocus}>
             <Play className="size-3.5 fill-current" />

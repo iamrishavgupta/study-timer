@@ -31,7 +31,8 @@ export function SegmentedControl<T extends string>({
   compact = false,
 }: SegmentedControlProps<T>) {
   return (
-    <div
+    <motion.div
+      layoutScroll
       role="tablist"
       aria-label={ariaLabel}
       className={cn(
@@ -76,6 +77,6 @@ export function SegmentedControl<T extends string>({
           </button>
         );
       })}
-    </div>
+    </motion.div>
   );
 }

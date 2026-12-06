@@ -6,6 +6,7 @@ interface StudyWatchLogoProps {
   showTagline?: boolean;
   className?: string;
   markClassName?: string;
+  labelClassName?: string;
 }
 
 /**
@@ -18,6 +19,7 @@ export function StudyWatchLogo({
   showTagline = true,
   className,
   markClassName,
+  labelClassName,
 }: StudyWatchLogoProps) {
   if (variant === "full") {
     return (
@@ -48,7 +50,7 @@ export function StudyWatchLogo({
           className={cn("size-9 shrink-0 select-none object-contain", markClassName)}
         />
         {!collapsed && (
-          <div className="min-w-0">
+          <div className={cn("min-w-0", labelClassName)}>
             <p className="truncate text-sm font-semibold tracking-tight text-foreground">
               Study <span className="text-[#9FC4A2]">Watch</span>
             </p>

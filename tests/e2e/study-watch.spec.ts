@@ -143,6 +143,29 @@ test.describe("Study Watch 2.0 End-to-End Verification", () => {
     );
     expect(narrowOverflow).toBe(false);
 
+    // Ensure center timer controls fit inside 320px without horizontal clipping
+    for (const btnName of ["Start timer", "Presets", "Log manual study time"]) {
+      const box = await page.getByRole("button", { name: btnName }).boundingBox();
+      expect(box).not.toBeNull();
+      expect(box!.x).toBeGreaterThanOrEqual(0);
+      expect(box!.x + box!.width).toBeLessThanOrEqual(320);
+    }
+
+    // Tablet portrait (768x1024) exposes primary navigation pills in header
+    await page.setViewportSize({ width: 768, height: 1024 });
+    await expect(
+      page.locator('nav[aria-label="Primary workspace navigation"] a').first()
+    ).toBeVisible();
+
+    // Landscape phone (844x390) keeps primary controls visible within viewport height
+    await page.setViewportSize({ width: 844, height: 390 });
+    await expect(async () => {
+      const landscapeStart = await page.getByRole("button", { name: "Start timer" }).boundingBox();
+      expect(landscapeStart).not.toBeNull();
+      expect(landscapeStart!.y + landscapeStart!.height).toBeLessThanOrEqual(390);
+    }).toPass({ timeout: 3000 });
+    await page.setViewportSize({ width: 320, height: 640 });
+
     // Log a manual study session and verify it appears in Session History
     await page.goto("/sessions");
     await page.getByRole("button", { name: "Log manual" }).click();

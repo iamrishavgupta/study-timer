@@ -254,7 +254,7 @@ export default function CalendarPage() {
         <div className="space-y-5">
           {/* Toolbar */}
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <Button size="icon-sm" variant="outline" onClick={navigatePrev} aria-label="Previous">
                 <ChevronLeft className="size-4" />
               </Button>
@@ -264,7 +264,7 @@ export default function CalendarPage() {
               <Button size="icon-sm" variant="outline" onClick={navigateNext} aria-label="Next">
                 <ChevronRight className="size-4" />
               </Button>
-              <h2 className="ml-2 text-base font-semibold">
+              <h2 className="text-sm font-semibold sm:ml-2 sm:text-base">
                 {view === "day"
                   ? format(cursorDate, "EEEE, MMM d, yyyy")
                   : view === "month"
@@ -429,46 +429,48 @@ export default function CalendarPage() {
               )}
 
               {view === "month" && (
-                <div className="glass-panel rounded-2xl p-3">
-                  <div className="mb-2 grid grid-cols-7 text-center text-[11px] font-medium text-muted-foreground">
-                    {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
-                      <span key={d}>{d}</span>
-                    ))}
-                  </div>
-                  <div className="grid grid-cols-7 gap-1.5">
-                    {monthDays.map((day) => {
-                      const dKey = dateKey(day);
-                      const inMonth = day.getMonth() === cursorDate.getMonth();
-                      const dayBlocks = blocks.filter((b) => b.date === dKey);
-                      return (
-                        <DroppableDayCell
-                          key={dKey}
-                          id={`day::${dKey}`}
-                          isToday={dKey === todayKey}
-                          inMonth={inMonth}
-                          dayNumber={format(day, "d")}
-                        >
-                          <div className="mt-1 space-y-1">
-                            {dayBlocks.slice(0, 3).map((b) => (
-                              <button
-                                key={b.id}
-                                type="button"
-                                onClick={() => startBlockFocus(b)}
-                                className="block w-full cursor-pointer truncate rounded px-1.5 py-0.5 text-left text-[10px] font-medium text-foreground"
-                                style={{ backgroundColor: `${b.color}25` }}
-                              >
-                                {b.title}
-                              </button>
-                            ))}
-                            {dayBlocks.length > 3 && (
-                              <span className="block px-1 text-[10px] text-muted-foreground">
-                                +{dayBlocks.length - 3} more
-                              </span>
-                            )}
-                          </div>
-                        </DroppableDayCell>
-                      );
-                    })}
+                <div className="glass-panel overflow-x-auto rounded-2xl p-3">
+                  <div className="min-w-[32rem] sm:min-w-0">
+                    <div className="mb-2 grid grid-cols-7 text-center text-[11px] font-medium text-muted-foreground">
+                      {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => (
+                        <span key={d}>{d}</span>
+                      ))}
+                    </div>
+                    <div className="grid grid-cols-7 gap-1.5">
+                      {monthDays.map((day) => {
+                        const dKey = dateKey(day);
+                        const inMonth = day.getMonth() === cursorDate.getMonth();
+                        const dayBlocks = blocks.filter((b) => b.date === dKey);
+                        return (
+                          <DroppableDayCell
+                            key={dKey}
+                            id={`day::${dKey}`}
+                            isToday={dKey === todayKey}
+                            inMonth={inMonth}
+                            dayNumber={format(day, "d")}
+                          >
+                            <div className="mt-1 space-y-1">
+                              {dayBlocks.slice(0, 3).map((b) => (
+                                <button
+                                  key={b.id}
+                                  type="button"
+                                  onClick={() => startBlockFocus(b)}
+                                  className="block w-full cursor-pointer truncate rounded px-1.5 py-0.5 text-left text-[10px] font-medium text-foreground"
+                                  style={{ backgroundColor: `${b.color}25` }}
+                                >
+                                  {b.title}
+                                </button>
+                              ))}
+                              {dayBlocks.length > 3 && (
+                                <span className="block px-1 text-[10px] text-muted-foreground">
+                                  +{dayBlocks.length - 3} more
+                                </span>
+                              )}
+                            </div>
+                          </DroppableDayCell>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
               )}

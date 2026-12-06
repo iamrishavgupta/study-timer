@@ -214,7 +214,7 @@ export default function InsightsPage() {
         </div>
 
         {/* Linear-inspired Bento KPIs */}
-        <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           {statsCards.map((item) => {
             const Icon = item.icon;
             return (

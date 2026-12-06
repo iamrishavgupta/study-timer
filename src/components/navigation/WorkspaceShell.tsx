@@ -53,7 +53,7 @@ export function WorkspaceShell({ title, subtitle, actions, children }: Workspace
         </div>
       )}
 
-      <div className="relative z-10 mx-auto flex max-w-[96rem] gap-5 px-3 pb-24 pt-4 sm:px-6 md:pb-8">
+      <div className="relative z-10 mx-auto flex max-w-[96rem] gap-5 pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(5.5rem,calc(env(safe-area-inset-bottom)+4.5rem))] pt-[max(1rem,env(safe-area-inset-top))] sm:px-6 md:pb-8">
         <AppSidebar />
 
         <main className="min-w-0 flex-1">
@@ -112,6 +112,7 @@ export function WorkspaceShell({ title, subtitle, actions, children }: Workspace
               initial={{ opacity: 0, y: 8 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: 0.22, ease: "easeOut" }}
+              className="min-w-0"
             >
               {children}
             </motion.div>

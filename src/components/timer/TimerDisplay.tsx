@@ -107,23 +107,23 @@ export function TimerDisplay({
     const circumference = 2 * Math.PI * r;
     const dashOffset = circumference * (1 - clampedProgress);
     return (
-      <div className="flex flex-col items-center">
+      <div className="flex max-w-full flex-col items-center px-2">
         {(subject || taskTitle) && (
-          <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
+          <div className="mb-3 flex max-w-full flex-wrap items-center justify-center gap-2 sm:mb-4 [@media(max-height:520px)]:mb-2">
             {subject && (
               <span className="glass-pill rounded-full px-3 py-1 text-xs font-medium text-[var(--sw-accent,#C8E6D5)]">
                 {subject}
               </span>
             )}
             {taskTitle && !zenMode && (
-              <span className="max-w-xs truncate rounded-full bg-white/[0.06] px-3 py-1 text-xs text-white/80">
+              <span className="max-w-[min(18rem,76vw)] truncate rounded-full bg-white/[0.06] px-3 py-1 text-xs text-white/80">
                 {taskTitle}
               </span>
             )}
           </div>
         )}
 
-        <div className="relative flex size-[min(78vw,19.5rem)] items-center justify-center sm:size-[22rem]">
+        <div className="relative flex size-[min(74vw,46dvh,19.5rem)] items-center justify-center sm:size-[min(22rem,52dvh)]">
           <svg
             viewBox="0 0 300 300"
             className="size-full -rotate-90 drop-shadow-[0_14px_34px_rgba(0,0,0,0.45)]"
@@ -168,16 +168,16 @@ export function TimerDisplay({
   if (styleVariant === "flip" && mode !== "clock") {
     const groups = formatted.split(":");
     return (
-      <div className="flex flex-col items-center">
+      <div className="flex max-w-full flex-col items-center px-2">
         {(subject || taskTitle) && (
-          <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
+          <div className="mb-3 flex max-w-full flex-wrap items-center justify-center gap-2 sm:mb-4 [@media(max-height:520px)]:mb-2">
             {subject && (
               <span className="glass-pill rounded-full px-3 py-1 text-xs font-medium text-[var(--sw-accent,#C8E6D5)]">
                 {subject}
               </span>
             )}
             {taskTitle && !zenMode && (
-              <span className="max-w-xs truncate rounded-full bg-white/[0.06] px-3 py-1 text-xs text-white/80">
+              <span className="max-w-[min(18rem,76vw)] truncate rounded-full bg-white/[0.06] px-3 py-1 text-xs text-white/80">
                 {taskTitle}
               </span>
             )}
@@ -186,12 +186,12 @@ export function TimerDisplay({
         <output
           role="timer"
           aria-live="off"
-          className="flex items-center gap-2 sm:gap-3"
+          className="flex items-center gap-1.5 sm:gap-3"
         >
           {groups.map((part, idx) => (
             <React.Fragment key={idx}>
-              <div className="glass-panel-elevated relative flex min-w-[4.5rem] items-center justify-center overflow-hidden rounded-2xl px-3.5 py-4 sm:min-w-[6.75rem] sm:px-6 sm:py-6">
-                <span className="tabular-nums text-[clamp(2.5rem,9vw,5.25rem)] font-light leading-none tracking-tight text-[#F4F5F2]">
+              <div className="glass-panel-elevated relative flex min-w-[3.75rem] items-center justify-center overflow-hidden rounded-2xl px-2.5 py-3 sm:min-w-[6.75rem] sm:px-6 sm:py-6">
+                <span className="tabular-nums text-[clamp(1.85rem,min(8.5vw,16dvh),5.25rem)] font-light leading-none tracking-tight text-[#F4F5F2]">
                   {part}
                 </span>
                 <div
@@ -200,34 +200,34 @@ export function TimerDisplay({
                 />
               </div>
               {idx < groups.length - 1 && (
-                <span className="text-3xl font-light text-white/45 sm:text-5xl">:</span>
+                <span className="text-2xl font-light text-white/45 sm:text-5xl">:</span>
               )}
             </React.Fragment>
           ))}
         </output>
-        <p className="mt-4 text-xs font-medium text-white/70">{statusText}</p>
+        <p className="mt-3 text-xs font-medium text-white/70 sm:mt-4 [@media(max-height:520px)]:mt-2">{statusText}</p>
       </div>
     );
   }
 
   return (
-    <div className="flex flex-col items-center text-center">
+    <div className="flex max-w-full flex-col items-center px-2 text-center">
       {(subject || taskTitle) && mode !== "clock" && (
-        <div className="mb-4 flex flex-wrap items-center justify-center gap-2">
+        <div className="mb-3 flex max-w-full flex-wrap items-center justify-center gap-2 sm:mb-4 [@media(max-height:520px)]:mb-2">
           {subject && (
             <span className="glass-pill rounded-full px-3 py-1 text-xs font-medium text-[var(--sw-accent,#C8E6D5)]">
               {subject}
             </span>
           )}
           {taskTitle && !zenMode && (
-            <span className="max-w-xs truncate rounded-full bg-white/[0.08] px-3 py-1 text-xs text-white/85">
+            <span className="max-w-[min(18rem,76vw)] truncate rounded-full bg-white/[0.08] px-3 py-1 text-xs text-white/85">
               {taskTitle}
             </span>
           )}
         </div>
       )}
 
-      <div className="relative inline-flex items-baseline justify-center">
+      <div className="relative inline-flex max-w-full items-baseline justify-center">
         <output
           role={mode === "clock" ? "status" : "timer"}
           aria-live="off"
@@ -235,8 +235,8 @@ export function TimerDisplay({
           className={cn(
             "tabular-nums select-none leading-none tracking-tight text-[#F4F5F2] drop-shadow-[0_10px_36px_rgba(0,0,0,0.52)]",
             styleVariant === "typography"
-              ? "text-[clamp(3.6rem,14vw,9.75rem)] font-extralight"
-              : "text-[clamp(3.35rem,12vw,8.25rem)] font-light"
+              ? "text-[clamp(2.85rem,min(13.5vw,18dvh),9.5rem)] font-extralight"
+              : "text-[clamp(2.65rem,min(12vw,16.5dvh),8.25rem)] font-light"
           )}
         >
           {formatted}
@@ -250,7 +250,7 @@ export function TimerDisplay({
 
       {/* Minimal progress hairline */}
       {styleVariant === "minimal" && mode !== "clock" && mode !== "stopwatch" && (
-        <div className="mt-4 h-1 w-48 overflow-hidden rounded-full bg-white/15 sm:w-64">
+        <div className="mt-3 h-1 w-40 max-w-full overflow-hidden rounded-full bg-white/15 sm:mt-4 sm:w-64 [@media(max-height:520px)]:mt-2">
           <div
             className="h-full rounded-full bg-[var(--sw-accent,#C8E6D5)] transition-[width] duration-300"
             style={{ width: `${Math.round(clampedProgress * 100)}%` }}

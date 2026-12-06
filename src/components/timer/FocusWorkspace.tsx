@@ -5,15 +5,20 @@ import Link from "next/link";
 import gsap from "gsap";
 import {
   AlarmClock,
+  ArrowUpRight,
+  Check,
   Clock3,
   Coffee,
   Eye,
+  EyeOff,
+  Headphones,
   Hourglass,
+  Image as ImageIcon,
+  ListTodo,
   MoonStar,
   Shuffle,
+  Target,
   Timer,
-  ArrowUpRight,
-  Check,
 } from "lucide-react";
 import { WallpaperBackdrop } from "@/components/atmosphere/WallpaperBackdrop";
 import { FloatingTopNav } from "@/components/navigation/FloatingTopNav";
@@ -122,11 +127,9 @@ export function FocusWorkspace() {
     const ctx = gsap.context(() => {
       gsap.from("[data-focus-reveal]", {
         opacity: 0,
-        y: 14,
-        duration: 0.6,
-        stagger: 0.08,
-        ease: "power3.out",
-        clearProps: "transform",
+        duration: 0.45,
+        stagger: 0.06,
+        ease: "power2.out",
       });
     }, stageRef);
     return () => ctx.revert();
@@ -246,7 +249,7 @@ export function FocusWorkspace() {
   return (
     <div
       ref={stageRef}
-      className="relative flex min-h-dvh w-full flex-col justify-between overflow-x-hidden px-4 pb-[max(5.5rem,calc(env(safe-area-inset-bottom)+4.5rem))] pt-[max(1rem,env(safe-area-inset-top))] sm:px-7 md:pb-6"
+      className="relative flex min-h-dvh w-full flex-col justify-between overflow-x-hidden pl-[max(0.75rem,env(safe-area-inset-left))] pr-[max(0.75rem,env(safe-area-inset-right))] pb-[max(5.25rem,calc(env(safe-area-inset-bottom)+4.5rem))] pt-[max(0.75rem,env(safe-area-inset-top))] sm:px-7 md:pb-5 [@media(max-height:520px)]:pb-3"
     >
       <WallpaperBackdrop />
 
@@ -257,11 +260,11 @@ export function FocusWorkspace() {
 
       {/* Subtle Zen recovery pill */}
       {zenMode && !zenControlsHidden && (
-        <div className="fixed left-1/2 top-5 z-40 -translate-x-1/2">
+        <div className="fixed left-1/2 top-[max(1rem,env(safe-area-inset-top))] z-40 -translate-x-1/2">
           <button
             type="button"
             onClick={() => setZenMode(false)}
-            className="glass-pill inline-flex cursor-pointer items-center gap-2 rounded-full px-4 py-2 text-xs font-medium text-white/85 hover:text-white"
+            className="glass-pill inline-flex cursor-pointer items-center gap-2 whitespace-nowrap rounded-full px-4 py-2 text-xs font-medium text-white/85 hover:text-white"
           >
             <Eye className="size-3.5 text-[var(--sw-accent,#C8E6D5)]" />
             <span>Exit Zen Mode (Z)</span>
@@ -270,8 +273,8 @@ export function FocusWorkspace() {
       )}
 
       {/* Center Stage: Left Progress Widget + Center Timer + Right Plan Widget */}
-      <main className="relative z-20 mx-auto flex w-full max-w-[90rem] flex-1 items-center justify-center py-4">
-        <div className="grid w-full items-center gap-6 xl:grid-cols-[16rem_minmax(0,1fr)_18rem]">
+      <main className="relative z-20 mx-auto flex w-full max-w-[90rem] flex-1 items-center justify-center py-2 sm:py-4 [@media(max-height:520px)]:py-1">
+        <div className="grid w-full grid-cols-[minmax(0,1fr)] items-center gap-4 md:gap-6 xl:grid-cols-[16rem_minmax(0,1fr)_18rem]">
           {/* Left Desktop Widget */}
           <div className="hidden justify-self-start xl:block" data-focus-reveal>
             {!zenMode && <FocusProgressWidget hidden={zenControlsHidden} />}
@@ -281,12 +284,12 @@ export function FocusWorkspace() {
           <div
             data-focus-reveal
             className={cn(
-              "flex flex-col items-center justify-center transition-opacity duration-500",
+              "flex w-full min-w-0 flex-col items-center justify-center transition-opacity duration-500",
               hideTimerInScreensaver && "pointer-events-none opacity-0"
             )}
           >
             {!chromeHidden && (
-              <div className="mb-6 max-w-full">
+              <div className="mb-4 flex w-full max-w-full justify-center sm:mb-6 [@media(max-height:540px)]:mb-2">
                 <SegmentedControl
                   value={mode}
                   onChange={setMode}
@@ -327,6 +330,57 @@ export function FocusWorkspace() {
               onOpenPresets={() => setPresetsOpen(true)}
               onOpenManualEntry={() => setManualOpen(true)}
             />
+
+            {/* Quick Mobile Tools Strip */}
+            {!chromeHidden && (
+              <div className="glass-pill mt-4 flex max-w-full items-center gap-1 rounded-full px-2 py-1 md:hidden [@media(max-height:460px)]:hidden">
+                <button
+                  type="button"
+                  onClick={() => setActiveFocusDrawer("atmosphere")}
+                  className="inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-white/75 hover:bg-white/10 hover:text-white"
+                  aria-label="Quick atmosphere switcher"
+                  title="Atmosphere"
+                >
+                  <ImageIcon className="size-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveFocusDrawer("audio")}
+                  className="inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-white/75 hover:bg-white/10 hover:text-white"
+                  aria-label="Ambient sounds"
+                  title="Ambient Sounds"
+                >
+                  <Headphones className="size-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveFocusDrawer("tasks")}
+                  className="inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-white/75 hover:bg-white/10 hover:text-white"
+                  aria-label="Today's study plan"
+                  title="Today's Plan"
+                >
+                  <ListTodo className="size-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveFocusDrawer("progress")}
+                  className="inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-white/75 hover:bg-white/10 hover:text-white"
+                  aria-label="Study progress"
+                  title="Progress"
+                >
+                  <Target className="size-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setZenMode(true)}
+                  className="inline-flex size-9 cursor-pointer items-center justify-center rounded-full text-white/75 hover:bg-white/10 hover:text-white"
+                  aria-label="Zen Mode"
+                  title="Zen Mode"
+                >
+                  <EyeOff className="size-4" />
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Right Desktop Widget */}
@@ -340,11 +394,11 @@ export function FocusWorkspace() {
       <footer
         data-focus-reveal
         className={cn(
-          "relative z-20 flex flex-col items-center gap-2 transition-opacity duration-500",
+          "relative z-20 flex max-w-full flex-col items-center gap-2 transition-opacity duration-500 [@media(max-height:520px)]:gap-1",
           chromeHidden && "pointer-events-none opacity-0"
         )}
       >
-        <div className="hidden md:block">
+        <div className="hidden max-w-full md:block">
           <FloatingDock
             hidden={chromeHidden}
             isFullscreen={isFullscreen}
@@ -352,7 +406,7 @@ export function FocusWorkspace() {
             onOpenMiniTimer={() => void openMiniTimer()}
           />
         </div>
-        <div className="hidden items-center gap-2 text-[11px] text-white/50 sm:flex">
+        <div className="hidden items-center gap-2 text-[11px] text-white/50 sm:flex [@media(max-height:520px)]:hidden">
           <span>{activeWallpaper.name}</span>
           <span>·</span>
           <span>{activeWallpaper.category}</span>
