@@ -143,6 +143,15 @@ test.describe("Study Watch 2.0 End-to-End Verification", () => {
     );
     expect(narrowOverflow).toBe(false);
 
+    // Ensure mode switcher tablist can scroll horizontally on narrow screens
+    const modeTablist = page.getByRole("tablist", { name: "Timer mode" });
+    const tablistScrollable = await modeTablist.evaluate((el) => {
+      el.scrollLeft = 220;
+      return { scrollWidth: el.scrollWidth, clientWidth: el.clientWidth, scrollLeft: el.scrollLeft };
+    });
+    expect(tablistScrollable.scrollWidth).toBeGreaterThan(tablistScrollable.clientWidth);
+    expect(tablistScrollable.scrollLeft).toBeGreaterThan(0);
+
     // Ensure center timer controls fit inside 320px without horizontal clipping
     for (const btnName of ["Start timer", "Presets", "Log manual study time"]) {
       const box = await page.getByRole("button", { name: btnName }).boundingBox();
@@ -150,6 +159,19 @@ test.describe("Study Watch 2.0 End-to-End Verification", () => {
       expect(box!.x).toBeGreaterThanOrEqual(0);
       expect(box!.x + box!.width).toBeLessThanOrEqual(320);
     }
+
+    // Explicit Ambient visual layer animates even when OS prefers reduced motion
+    await page.goto("/atmosphere");
+    await page.getByRole("button", { name: /^rain$/i }).click();
+    await expect(page.locator(".sw-rain-streak").first()).toBeVisible();
+    const rainDuration = await page
+      .locator(".sw-rain-streak")
+      .first()
+      .evaluate((el) => parseFloat(getComputedStyle(el).animationDuration));
+    expect(rainDuration).toBeGreaterThan(0.1);
+    await page.goto("/");
+    await expect(page.getByRole("timer")).toBeVisible();
+    await expect(page.locator(".sw-rain-streak").first()).toBeVisible();
 
     // Tablet portrait (768x1024) exposes primary navigation pills in header
     await page.setViewportSize({ width: 768, height: 1024 });

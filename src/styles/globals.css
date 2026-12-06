@@ -253,22 +253,22 @@ html[data-low-perf="true"] {
 /* Dynamic environmental animations (pure CSS transforms/opacity) */
 @keyframes sw-rain-fall {
   0% {
-    transform: translate3d(0, -12%, 0);
+    transform: translate3d(0, -14vh, 0) rotate(12deg);
   }
   100% {
-    transform: translate3d(-18px, 108vh, 0);
+    transform: translate3d(-96px, 114vh, 0) rotate(12deg);
   }
 }
 
 @keyframes sw-snow-fall {
   0% {
-    transform: translate3d(0, -8%, 0);
+    transform: translate3d(0, -10vh, 0);
   }
   50% {
-    transform: translate3d(18px, 50vh, 0);
+    transform: translate3d(20px, 50vh, 0);
   }
   100% {
-    transform: translate3d(-10px, 108vh, 0);
+    transform: translate3d(-12px, 110vh, 0);
   }
 }
 
@@ -276,11 +276,11 @@ html[data-low-perf="true"] {
   0%,
   100% {
     transform: translate3d(0, 0, 0);
-    opacity: 0.18;
+    opacity: 0.24;
   }
   50% {
-    transform: translate3d(16px, -24px, 0);
-    opacity: 0.62;
+    transform: translate3d(18px, -28px, 0);
+    opacity: 0.78;
   }
 }
 
@@ -299,11 +299,11 @@ html[data-low-perf="true"] {
 @keyframes sw-fire-flicker {
   0%,
   100% {
-    opacity: 0.36;
+    opacity: 0.45;
     transform: scale(1);
   }
   50% {
-    opacity: 0.56;
+    opacity: 0.85;
     transform: scale(1.06);
   }
 }
@@ -328,19 +328,9 @@ html[data-low-perf="true"] {
   animation: sw-fire-flicker 3.6s ease-in-out infinite;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .sw-rain-streak,
-  .sw-snow-flake,
-  .sw-dust-mote,
-  .sw-cloud-band,
-  .sw-fire-glow {
-    animation: none !important;
-  }
-}
-
-html[data-reduced-motion="true"] *,
-html[data-reduced-motion="true"] *::before,
-html[data-reduced-motion="true"] *::after {
+html[data-reduced-motion="true"] *:not(.sw-ambient-item),
+html[data-reduced-motion="true"] *:not(.sw-ambient-item)::before,
+html[data-reduced-motion="true"] *:not(.sw-ambient-item)::after {
   animation-duration: 0.01ms !important;
   animation-iteration-count: 1 !important;
   transition-duration: 0.01ms !important;

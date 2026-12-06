@@ -30,6 +30,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { AmbientMixerPanel } from "@/components/audio/AmbientMixerPanel";
+import { AmbientEffectLayer, resolveShouldAnimateAmbient } from "@/components/atmosphere/AmbientEffectLayer";
 import { useStudyStore } from "@/stores/useStudyStore";
 import {
   ACCENT_PRESETS,
@@ -67,6 +68,11 @@ export default function AtmosphereStudioPage() {
     [customWallpapers]
   );
   const activeWallpaper = getWallpaper(preferences.wallpaperId, customWallpapers);
+  const previewEffect =
+    preferences.dynamicEffect !== "none"
+      ? preferences.dynamicEffect
+      : activeWallpaper.defaultEffect;
+  const animatePreviewEffect = resolveShouldAnimateAmbient(preferences, true, false);
 
   const filteredWallpapers = React.useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -152,7 +158,8 @@ export default function AtmosphereStudioPage() {
                   style={{ backgroundColor: `rgba(9, 12, 15, ${preferences.overlayOpacity / 100})` }}
                 />
                 <div className="focus-vignette absolute inset-0" />
-                <div className="absolute inset-0 flex flex-col justify-between p-3.5 sm:p-5">
+                <AmbientEffectLayer effect={previewEffect} animated={animatePreviewEffect} />
+                <div className="absolute inset-0 z-10 flex flex-col justify-between p-3.5 sm:p-5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <Badge variant="accent">Active Scene</Badge>
                     <Button
