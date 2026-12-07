@@ -1,8 +1,8 @@
-# Study Watch 2.0
+# StudyDock
 
 **Find your focus.**
 
-Study Watch 2.0 is a calm, atmospheric study and productivity workspace built with **Next.js App Router**, **TypeScript**, **Tailwind CSS v4**, **Atmospheric Glass** UI, **Motion**, **GSAP**, **Lenis**, **Recharts**, **Howler.js**, **dnd-kit**, **cmdk**, **Dexie**, and **Firebase** (Authentication, Cloud Firestore, and Storage).
+StudyDock is a calm, atmospheric study and productivity workspace built with **Next.js App Router**, **TypeScript**, **Tailwind CSS v4**, **Atmospheric Glass** UI, **Motion**, **GSAP**, **Lenis**, **Recharts**, **Howler.js**, **dnd-kit**, **cmdk**, **Dexie**, and **Firebase** (Authentication, Cloud Firestore, and Storage).
 
 ---
 

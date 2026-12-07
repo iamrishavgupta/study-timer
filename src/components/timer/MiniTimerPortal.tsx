@@ -52,7 +52,7 @@ export function useMiniTimerPiP() {
 
     try {
       const win = await pip.requestWindow({ width: 340, height: 210 });
-      win.document.title = "Study Watch Mini";
+      win.document.title = "StudyDock Mini";
       const style = win.document.createElement("style");
       style.textContent = MINI_TIMER_STYLES;
       const root = win.document.createElement("div");

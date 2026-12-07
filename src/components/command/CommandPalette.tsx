@@ -92,7 +92,7 @@ export function CommandPalette() {
             className="glass-panel-elevated w-full max-w-xl overflow-hidden rounded-2xl shadow-2xl"
           >
             <Command
-              label="Study Watch command palette"
+              label="StudyDock command palette"
               className="flex flex-col text-foreground"
               onKeyDown={(e) => {
                 if (e.key === "Escape") closePalette();

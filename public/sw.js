@@ -1,5 +1,5 @@
 const CACHE_PREFIX = 'study-watch-';
-const CACHE_NAME = `${CACHE_PREFIX}v2-2`;
+const CACHE_NAME = `${CACHE_PREFIX}v2-4`;
 const APP_ROUTES = [
   '/',
   '/planner',
@@ -21,6 +21,7 @@ const STATIC_ASSETS = [
   '/icon-192.png',
   '/icon-512.png',
   '/apple-touch-icon.png',
+  '/logo-mark.svg',
   '/logo-mark.png',
   '/logo-full-dark.png',
   '/sound/rain.mp3',

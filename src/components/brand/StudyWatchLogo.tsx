@@ -10,7 +10,7 @@ interface StudyWatchLogoProps {
 }
 
 /**
- * Renders the Study Watch emblem and wordmark consistently across dark
+ * Renders the StudyDock emblem and wordmark consistently across dark
  * Atmospheric Glass navigation, authentication, and onboarding surfaces.
  */
 export function StudyWatchLogo({
@@ -25,7 +25,7 @@ export function StudyWatchLogo({
     return (
       <img
         src="/logo-full-dark.png"
-        alt="Study Watch — Find your focus."
+        alt="StudyDock - Find your focus."
         className={cn("h-20 w-auto select-none object-contain", className)}
       />
     );
@@ -35,7 +35,7 @@ export function StudyWatchLogo({
     return (
       <img
         src="/logo-mark.png"
-        alt="Study Watch"
+        alt="StudyDock"
         className={cn("size-8 shrink-0 select-none object-contain", markClassName)}
       />
     );
@@ -46,13 +46,13 @@ export function StudyWatchLogo({
       <div className={cn("flex min-w-0 items-center gap-2.5", className)}>
         <img
           src="/logo-mark.png"
-          alt="Study Watch"
+          alt="StudyDock"
           className={cn("size-9 shrink-0 select-none object-contain", markClassName)}
         />
         {!collapsed && (
           <div className={cn("min-w-0", labelClassName)}>
             <p className="truncate text-sm font-semibold tracking-tight text-foreground">
-              Study <span className="text-[#9FC4A2]">Watch</span>
+              Study<span className="text-[#7BE2B1]">Dock</span>
             </p>
             {showTagline && (
               <p className="truncate text-[11px] text-muted-foreground">Find your focus.</p>
@@ -73,7 +73,7 @@ export function StudyWatchLogo({
       />
       <div className="flex items-baseline gap-1.5">
         <span className="text-sm font-semibold tracking-tight text-white">
-          Study <span className="text-[#9FC4A2]">Watch</span>
+          Study<span className="text-[#7BE2B1]">Dock</span>
         </span>
         {showTagline && (
           <span className="hidden text-[11px] text-white/60 sm:inline">Find your focus.</span>

@@ -1,37 +1,58 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
   <defs>
-    <radialGradient id="swBg" cx="50%" cy="44%" r="70%">
-      <stop offset="0%" stop-color="#1E2528" />
-      <stop offset="100%" stop-color="#0B0E11" />
+    <radialGradient id="sdBg" cx="50%" cy="40%" r="70%">
+      <stop offset="0%" stop-color="#11241E" />
+      <stop offset="65%" stop-color="#0B1312" />
+      <stop offset="100%" stop-color="#070B0C" />
     </radialGradient>
-    <linearGradient id="swSage" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#C8E6D5" />
-      <stop offset="100%" stop-color="#6F9472" />
+    <linearGradient id="sdFrame" x1="0" y1="0" x2="128" y2="128" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5AC498" stop-opacity="0.55" />
+      <stop offset="50%" stop-color="#27604B" stop-opacity="0.35" />
+      <stop offset="100%" stop-color="#5AC498" stop-opacity="0.45" />
     </linearGradient>
-    <linearGradient id="swGold" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#FCE7B2" />
-      <stop offset="100%" stop-color="#D7B27A" />
+    <linearGradient id="sdLayer3" x1="22" y1="74" x2="106" y2="110" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#175842" />
+      <stop offset="100%" stop-color="#092119" />
+    </linearGradient>
+    <linearGradient id="sdLayer2" x1="24" y1="52" x2="104" y2="94" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#7EE2B2" />
+      <stop offset="55%" stop-color="#45AC80" />
+      <stop offset="100%" stop-color="#1F6A4D" />
+    </linearGradient>
+    <linearGradient id="sdLayer1Edge" x1="24" y1="42" x2="104" y2="66" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5AC797" />
+      <stop offset="100%" stop-color="#2D8561" />
+    </linearGradient>
+    <linearGradient id="sdLayer1" x1="26" y1="22" x2="102" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E4FFF0" />
+      <stop offset="50%" stop-color="#B9F5D6" />
+      <stop offset="100%" stop-color="#78DEB0" />
     </linearGradient>
   </defs>
-  <rect width="64" height="64" rx="15" fill="url(#swBg)" />
-  <!-- Stopwatch crown -->
-  <rect x="26" y="7" width="12" height="5" rx="2.5" fill="#171C20" stroke="#7E9F7D" stroke-width="0.9" />
-  <rect x="29.5" y="11" width="5" height="3.5" fill="#171C20" />
-  <!-- Outer dark case & sage inner dial bezel -->
-  <circle cx="32" cy="36" r="20.5" fill="#14181B" stroke="#2D3834" stroke-width="1.2" />
-  <circle cx="32" cy="36" r="16.2" stroke="url(#swSage)" stroke-width="2" />
-  <path d="M22.5 34.5 A10 10 0 0 1 41.5 34.5" stroke="#9DB895" stroke-width="1.2" stroke-linecap="round" opacity="0.7" />
-  <!-- Tick marks -->
-  <line x1="32" y1="22.8" x2="32" y2="25.5" stroke="url(#swGold)" stroke-width="2" stroke-linecap="round" />
-  <line x1="18.8" y1="36" x2="21.5" y2="36" stroke="url(#swGold)" stroke-width="2" stroke-linecap="round" />
-  <line x1="42.5" y1="36" x2="45.2" y2="36" stroke="url(#swGold)" stroke-width="2" stroke-linecap="round" />
-  <!-- Glow & 4-point star -->
-  <circle cx="32" cy="37" r="7" fill="#D7B27A" opacity="0.16" />
-  <path d="M32 27.5 L33.7 31.8 L38 33.5 L33.7 35.2 L32 39.5 L30.3 35.2 L26 33.5 L30.3 31.8 Z" fill="url(#swGold)" />
-  <!-- Open book pages & sage cover -->
-  <path d="M20 46.5 Q26 42.8 32 46 Q38 42.8 44 46.5 L42.5 42.2 Q36.8 39.6 32 43.2 Q27.2 39.6 21.5 42.2 Z" fill="url(#swGold)" />
-  <path d="M19.5 47.4 Q26 44.2 32 47.8 Q38 44.2 44.5 47.4 L43 49.4 Q37.2 46.6 32 50.2 Q26.8 46.6 21 49.4 Z" fill="#89A885" />
-  <!-- Orbital swooshes -->
-  <path d="M46 19 C56 22 57 34 45 43 C52 33 52 24 44 20.5 Z" fill="url(#swSage)" />
-  <path d="M15 41 C9 48 16 54 24 49.5 C16.5 51.5 13 46.5 16.5 42.5 Z" fill="url(#swSage)" />
+
+  <!-- Obsidian app icon tile matching brand sheet -->
+  <rect x="2" y="2" width="124" height="124" rx="28" fill="url(#sdBg)" stroke="url(#sdFrame)" stroke-width="2" />
+
+  <g transform="translate(64 66) scale(0.84) translate(-64 -66)">
+    <g transform="translate(64 89) scale(1 0.56) rotate(45)">
+      <rect x="-34" y="-34" width="68" height="68" rx="13" fill="url(#sdLayer3)" />
+    </g>
+    <g transform="translate(64 71.5) scale(1 0.56) rotate(45)">
+      <rect x="-34" y="-34" width="68" height="68" rx="13" fill="#1F6B4E" />
+    </g>
+    <g transform="translate(64 68) scale(1 0.56) rotate(45)">
+      <rect x="-34" y="-34" width="68" height="68" rx="13" fill="url(#sdLayer2)" stroke="rgba(220,255,238,0.28)" stroke-width="1.4" />
+    </g>
+    <g transform="translate(64 51.5) scale(1 0.56) rotate(45)">
+      <rect x="-34" y="-34" width="68" height="68" rx="13" fill="url(#sdLayer1Edge)" />
+    </g>
+    <g transform="translate(64 47) scale(1 0.56) rotate(45)">
+      <rect x="-34" y="-34" width="68" height="68" rx="13" fill="url(#sdLayer1)" stroke="#F4FFF8" stroke-width="1.2" />
+      <path
+        d="M -7 -13 C -7 -15.5 -4.2 -17 -2 -15.6 L 15 -4.6 C 17 -3.3 17 -0.7 15 0.6 L -2 11.6 C -4.2 13 -7 11.5 -7 9 Z"
+        transform="rotate(-45) translate(2 2)"
+        fill="#0D1916"
+      />
+    </g>
+  </g>
 </svg>

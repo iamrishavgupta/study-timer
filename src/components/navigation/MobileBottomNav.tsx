@@ -107,7 +107,7 @@ export function MobileBottomNav({ hidden = false }: { hidden?: boolean }) {
           </SheetTrigger>
           <SheetContent
             side="bottom"
-            title="Study Watch Workspace"
+            title="StudyDock Workspace"
             description="Navigate sections, run commands, or manage your account"
           >
             <div className="space-y-4">

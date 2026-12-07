@@ -168,7 +168,7 @@ function SessionsContent() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `study-watch-backup-${dateKey(new Date())}.json`;
+    a.download = `studydock-backup-${dateKey(new Date())}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -213,7 +213,7 @@ function SessionsContent() {
       .join("");
 
     win.document.write(`<!doctype html><html><head><meta charset="utf-8" />
-      <title>Study Watch Report</title>
+      <title>StudyDock Report</title>
       <style>
         * { font-family: system-ui, -apple-system, sans-serif; color: #14191F; }
         body { margin: 32px; }
@@ -228,7 +228,7 @@ function SessionsContent() {
         th { background: #f4f5f2; }
         @media print { body { margin: 12mm; } }
       </style></head><body>
-      <h1>Study Watch Report</h1>
+      <h1>StudyDock Report</h1>
       <div class="muted">${escapeHtml(userEmail || "Guest")} · generated ${escapeHtml(
       now.toLocaleString()
     )}</div>

@@ -304,7 +304,7 @@ export default function WelcomePage() {
               </li>
             </ul>
             <Button asChild>
-              <Link href="/">Launch Study Watch</Link>
+              <Link href="/">Launch StudyDock</Link>
             </Button>
           </div>
           <div className="rounded-2xl border border-white/10 bg-[#0E1114] p-5 text-center">

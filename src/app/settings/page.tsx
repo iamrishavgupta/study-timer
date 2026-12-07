@@ -205,7 +205,7 @@ export default function SettingsPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `study-watch-backup-${dateKey(new Date())}.json`;
+    a.download = `studydock-backup-${dateKey(new Date())}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -799,7 +799,7 @@ export default function SettingsPage() {
               <CardHeader>
                 <CardTitle>Notifications &amp; Reminders</CardTitle>
                 <CardDescription>
-                  Browser alerts run while Study Watch is open; OS-level background timers are subject to browser rules.
+                  Browser alerts run while StudyDock is open; OS-level background timers are subject to browser rules.
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-3">

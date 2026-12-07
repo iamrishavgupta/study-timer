@@ -55,7 +55,7 @@ export function FloatingTopNav({ hidden = false }: { hidden?: boolean }) {
       {/* Brand mark */}
       <Link
         href="/"
-        className="glass-pill flex shrink-0 items-center rounded-full px-2.5 py-1.5 transition-colors hover:border-white/25 sm:px-3"
+        className="flex shrink-0 items-center py-1 drop-shadow-[0_2px_10px_rgba(0,0,0,0.65)] transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--sw-accent,#C8E6D5)]"
       >
         <StudyWatchLogo variant="pill" />
       </Link>

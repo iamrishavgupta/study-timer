@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test.describe("Study Watch 2.0 End-to-End Verification", () => {
+test.describe("StudyDock 2.0 End-to-End Verification", () => {
   test("renders immersive focus workspace with zero overflow, timer controls, modes, and command palette", async ({
     page,
     isMobile,
@@ -9,7 +9,7 @@ test.describe("Study Watch 2.0 End-to-End Verification", () => {
     page.on("pageerror", (err) => errors.push(err.message));
 
     await page.goto("/");
-    await expect(page).toHaveTitle("Study Watch - Find your focus.");
+    await expect(page).toHaveTitle("StudyDock - Find your focus.");
 
     const timer = page.getByRole("timer");
     await expect(timer).toBeVisible();
@@ -58,7 +58,7 @@ test.describe("Study Watch 2.0 End-to-End Verification", () => {
       // Mobile floating bottom navigation and More bottom sheet
       await expect(page.getByRole("navigation", { name: "Mobile navigation" })).toBeVisible();
       await page.getByRole("button", { name: "More navigation and account options" }).click();
-      await expect(page.getByText("Study Watch Workspace")).toBeVisible();
+      await expect(page.getByText("StudyDock Workspace")).toBeVisible();
       await page.keyboard.press("Escape");
     }
 

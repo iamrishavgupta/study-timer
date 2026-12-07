@@ -35,12 +35,12 @@ const jakarta = Plus_Jakarta_Sans({
 
 export const metadata: Metadata = {
   title: {
-    default: "Study Watch - Find your focus.",
-    template: "%s · Study Watch",
+    default: "StudyDock - Find your focus.",
+    template: "%s · StudyDock",
   },
   description:
-    "An atmospheric study workspace with immersive scenes, precision timers, study planning, and calm analytics.",
-  applicationName: "Study Watch",
+    "StudyDock is an atmospheric study workspace with immersive scenes, precision timers, study planning, and calm analytics.",
+  applicationName: "StudyDock",
   manifest: "/manifest.webmanifest",
   icons: {
     icon: [
@@ -55,7 +55,7 @@ export const metadata: Metadata = {
   appleWebApp: {
     capable: true,
     statusBarStyle: "black-translucent",
-    title: "Study Watch",
+    title: "StudyDock",
   },
 };
 

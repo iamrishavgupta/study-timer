@@ -117,7 +117,7 @@ export function OnboardingDialog() {
             <StudyWatchLogo variant="mark" markClassName="size-12" />
             <div>
               <p className="text-sm font-semibold tracking-tight text-foreground">
-                Study <span className="text-[#9FC4A2]">Watch</span>
+                Study<span className="text-[#7BE2B1]">Dock</span>
               </p>
               <p className="text-[11px] text-muted-foreground">Find your focus.</p>
             </div>

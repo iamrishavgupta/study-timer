@@ -1,6 +1,6 @@
 {
-  "name": "Study Watch",
-  "short_name": "Study Watch",
+  "name": "StudyDock",
+  "short_name": "StudyDock",
   "description": "Find your focus. An atmospheric study workspace with precision timers, study planning, and calm analytics.",
   "id": "/",
   "start_url": "/",

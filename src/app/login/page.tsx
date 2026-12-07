@@ -271,7 +271,7 @@ export default function LoginPage() {
         </Button>
 
         <p className="mt-5 text-center text-xs text-muted-foreground">
-          {isSignup ? "Already have an account?" : "New to Study Watch?"}{" "}
+          {isSignup ? "Already have an account?" : "New to StudyDock?"}{" "}
           <button
             type="button"
             disabled={isBusy}
